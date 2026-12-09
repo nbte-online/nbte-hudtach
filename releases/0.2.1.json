@@ -1,0 +1,14 @@
+{
+  "name": "HudTach",
+  "version": "0.2.1",
+  "sha256": "96a467846666bf1b70845bcea54def9dcc2a158e6f0b8bdaf36b318bea6d0818",
+  "bytes": 70029,
+  "files": 7,
+  "released": "2026-12-09",
+  "notes": [
+    "Opened from My Vehicle > Apps instead of its own row"
+  ],
+  "requires": [
+    "apps-menu"
+  ]
+}
