@@ -1,61 +1,13 @@
-# HudTach — шкала обертів і передача на проєкції («HUD Tachometer»)
+# nbte-hudtach
 
-Статус: **0.2.0, працює в емуляторі** (справжній образ голови). На авто ще не запускався.
+HudTach: Engine rpm bar, shift light and gear in the head-up display.
 
-## Що на HUD
+Українською: [README.uk.md](README.uk.md)
 
-- Горизонтальна шкала обертів 120 px угорі зони навігації: біла, тонка помаранчева смуга від червоної зони.
-- Від `shift` об/хв уся шкала помаранчева — сигнал перемикати.
-- Велика цифра передачі під шкалою (семисегментна: HUD заливає дірки в увігнутому полігоні, тож 6/8/9 одним
-  контуром не намалювати).
-- Швидкість HUD малює сам, як завжди.
-- Двигун не крутиться 3 с — усе ховається. До першого обороту нічого не показується.
+Part of [nbte.online](https://nbte.online), apps and an app installer for BMW head units NBT Evo (ID5/ID6). Opening SSH on the unit is the owner's job: nothing here bypasses BMW signatures or makes or patches FSC codes, and every write to the unit keeps a backup first.
 
-## Як це працює
+Built with [nbte-sdk](https://github.com/nbte-online/nbte-sdk); developer tools: [nbte-devtools](https://github.com/nbte-online/nbte-devtools); test without a car: [nbte-emulator](https://github.com/nbte-online/nbte-emulator).
 
-```
-CDS голови (Car Data Service) --плагін підписується--> /dev/shmem/hudtach/cds "rpm kph gear shift" --> hudtach-qnx
-   (немає CDS-обертів: ECU двигуна 0x12 по HSFZ через шлюз, лише читання 01 0C / 01 0D, запасний 22 F4 0C / 0D)
-   --> передача: driving.gear від коробки (5..12 = D1..D8); без неї — об/хв ÷ км/год проти таблиці, 2 збіги
-   --> hudsend -s 2 (одна сесія, рядок stdin = пакет) --> HUDTerminal inst 2: площина 0x20, двійник 0x1F
-```
+## Licence
 
-- CDS: `engine.RPMSpeed`, `driving.speedActual`, `driving.gear` (1 N, 2 R, 3 P, 4 D, 5..12 = D1..D8),
-  `driving.shiftIndicator` (лише записується, значення ще не відомі). Значення CDS `driving.gear` — з відкритого
-  опису MGD4096/IDRIVE_GAUGE_APP (перевірено там на F40). В емуляторі CDS дає швидкість і передачу 0, а обертів
-  не дає, тож там працює запасний шлях через ECU. Підпис і перші значення — у `/dev/shmem/hudtach-app.log`.
-
-- `hudtach-qnx` — демон, тік 120 мс, шле лише те, що змінилось. Плагін запускає його при завантаженні HMI.
-- `libHudTach.so` (файл `HudTach`) — екран у My Vehicle: дві рядки стану, «Tachometer on / off», «How it works».
-- Навігація має пріоритет: поки існує `/dev/shmem/playnav/hud` (PlayNav показує підказку), тахометр нічого не шле
-  і після підказки малює все заново.
-- У авто нічого не пишеться, крім повідомлень HUDTerminal; кодування не чіпається.
-
-`hudtach.conf` поруч із плагіном (необов'язково):
-
-| ключ | за замовчуванням | що це |
-|---|---|---|
-| `max_rpm` | 7000 | кінець шкали |
-| `redline` | 6500 | початок червоної зони |
-| `shift` | 6000 | від цих обертів шкала помаранчева |
-| `gears` | `55.8,37.2,24.9,19.7,15.2,11.8,9.9,7.9` | запас, коли CDS не дає передачі: об/хв на 1 км/год, спадають |
-| `tolerance` | 7 | допуск збігу, % |
-| `gateway`, `gw_port`, `tester` | з `Plugins/*/gateway-ip.txt` | адреса шлюзу |
-| `samples=FILE`, `sink=FILE` | — | тести: дані з файлу, пакети у файл |
-
-Стан у `/dev/shmem/hudtach/` (RAM): `cds` (пише плагін), `screen.txt`, `hudtach.log`, `hudtach.pid`, перемикач `off`.
-
-## Відкрито
-
-- Режим «лише в Sport»: потрібен сигнал режиму їзди з авто, поки не знайдений — тахометр працює завжди, коли
-  ввімкнений.
-- На авто: чи CDS дає `engine.RPMSpeed` і `driving.gear` (лог плагіна) і що означає `shiftIndicator`. Якщо так,
-  таблиця `gears` не потрібна.
-
-## Збірка і тести
-
-```bash
-./build.sh                       # хост + QNX, пакет у ../../packages/HudTach
-python3 ../../tools/test.py HudTach
-python3 ../../tools/dev.py HudTach   # у емулятор
-```
+PolyForm Noncommercial 1.0.0 (see LICENSE.md): free for personal, hobby, research and other noncommercial use. Commercial use needs a separate licence: dev@nbte.online. The SDK copy in `vendor/nbte` is MIT ([nbte-sdk](https://github.com/nbte-online/nbte-sdk)).
