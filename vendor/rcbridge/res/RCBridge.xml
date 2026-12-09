@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- RCBridge: "OBD Adapter" in Vehicle Info. Ids shared with src/rcbridge_app.cpp. -->
+<pluginApps>
+  <pluginApp applicationType="Custom" applicationWeight="211" entryButtonFocusID="32766" insertStateID="3" text="OBD Adapter">
+    <entryButton id="2" action="19" />
+    <actions>
+      <hmiAction id="19" target="200" />
+      <raAction id="31" />
+      <raAction id="32" />
+      <raAction id="33" />
+      <hmiAction id="12" target="210" />
+      <hmiAction id="13" target="215" />
+      <hmiAction id="14" target="220" />
+    </actions>
+    <models>
+      <raDataModel id="61" />
+      <raDataModel id="62" />
+      <raDataModel id="63" />
+      <raDataModel id="64" />
+      <raDataModel id="65" />
+      <raDataModel id="67" />
+    </models>
+    <events>
+      <!-- shows the main screen: fired when the Apps list opens this app (sdk nbte_apps.hpp) -->
+      <focusEvent id="60" target="200" />
+    </events>
+    <hmiStates>
+      <hmiState id="200" text="OBD Adapter">
+        <components>
+          <!-- buttons first: the app is a switch for the adapter, its numbers live on the Status page -->
+          <button id="201" action="31" text="Start" />
+          <button id="202" action="32" text="Stop" />
+          <button id="205" action="14" text="Status" />
+          <button id="204" action="12" text="How to" />
+          <label id="261" model="61" text="Checking..."><properties><property id="2" value="false"/></properties></label>
+          <label id="267" model="67" text="RCBridge"><properties><property id="2" value="false"/></properties></label>
+        </components>
+      </hmiState>
+      <hmiState id="220" parentId="200" text="Status">
+        <components>
+          <button id="203" action="33" text="Refresh" />
+          <label id="262" model="62" text=" "><properties><property id="2" value="false"/></properties></label>
+          <label id="263" model="63" text=" "><properties><property id="2" value="false"/></properties></label>
+          <label id="264" model="64" text=" "><properties><property id="2" value="false"/></properties></label>
+          <label id="265" model="65" text=" "><properties><property id="2" value="false"/></properties></label>
+        </components>
+      </hmiState>
+      <hmiState id="210" parentId="200" text="How to">
+        <components>
+          <label id="271" text="1. Phone: join the car's Wi-Fi" />
+          <label id="272" text="2. Here: press Start" />
+          <label id="273" text="3. RaceChrono: Settings, Other" />
+          <label id="274" text="   devices, OBD-II, ELM327 Wi-Fi" />
+          <label id="275" text="4. IP: car Wi-Fi gateway, port 35000" />
+          <!-- a screen shows six rows and labels alone do not scroll, so the guide has two pages -->
+          <button id="279" action="13" text="More" />
+        </components>
+      </hmiState>
+      <hmiState id="215" parentId="210" text="How to">
+        <components>
+          <label id="277" text="Read-only: only OBD reads pass" />
+          <label id="278" text="Stop when done to free the gateway" />
+        </components>
+      </hmiState>
+    </hmiStates>
+  </pluginApp>
+</pluginApps>
