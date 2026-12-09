@@ -24,7 +24,7 @@
 #include "hsfz.h"
 #include <stdarg.h>
 
-#define HT_VERSION "0.2.0"
+#define HT_VERSION "0.2.1"
 #define TICK_US 120000
 #define ENGINE_OFF_S 3               /* no rpm this long: hide */
 #define RETRY_S 3                    /* hudsend ended: start it again after this long */

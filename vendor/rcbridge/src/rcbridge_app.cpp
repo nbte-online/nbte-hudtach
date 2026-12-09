@@ -16,7 +16,7 @@
 #include "bmw_pluginapp.hpp"
 #include "nbte_apps.hpp"
 
-#define RCB_APP_VERSION "0.1.3"
+#define RCB_APP_VERSION "0.1.4"
 
 namespace {
 

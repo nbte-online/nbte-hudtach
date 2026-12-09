@@ -29,7 +29,7 @@ head-unit CDS (Car Data Service) --plugin subscribes--> /dev/shmem/hudtach/cds "
   `/dev/shmem/hudtach-app.log`.
 
 - `hudtach-qnx` — a daemon, 120 ms tick, sends only what changed. The plugin starts it as the HMI loads.
-- `libHudTach.so` (file `HudTach`) — the screen in My Vehicle: two status lines, "Tachometer on / off", "How it
+- `libHudTach.so` (file `HudTach`) — the screen, opened from My Vehicle > Apps: two status lines, "Tachometer on / off", "How it
   works".
 - Navigation has priority: while `/dev/shmem/playnav/hud` exists (PlayNav is showing a hint), the tachometer sends
   nothing and redraws everything after the hint.

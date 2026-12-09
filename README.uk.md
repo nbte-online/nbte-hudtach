@@ -28,7 +28,7 @@ CDS голови (Car Data Service) --плагін підписується--> /
   не дає, тож там працює запасний шлях через ECU. Підпис і перші значення — у `/dev/shmem/hudtach-app.log`.
 
 - `hudtach-qnx` — демон, тік 120 мс, шле лише те, що змінилось. Плагін запускає його при завантаженні HMI.
-- `libHudTach.so` (файл `HudTach`) — екран у My Vehicle: дві рядки стану, «Tachometer on / off», «How it works».
+- `libHudTach.so` (файл `HudTach`) — екран, що відкривається з My Vehicle > Apps: дві рядки стану, «Tachometer on / off», «How it works».
 - Навігація має пріоритет: поки існує `/dev/shmem/playnav/hud` (PlayNav показує підказку), тахометр нічого не шле
   і після підказки малює все заново.
 - У авто нічого не пишеться, крім повідомлень HUDTerminal; кодування не чіпається.
