@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- HudTach: "HUD Tachometer" in My Vehicle (applicationType "VehicleInformation"). Ids shared with
+     src/hudtach_app.cpp. -->
+<pluginApps>
+  <pluginApp applicationType="VehicleInformation" applicationWeight="215" text="HUD Tachometer">
+    <entryButton id="3" action="20" />
+    <actions>
+      <hmiAction id="20" target="300" />
+      <raAction id="41" />
+      <hmiAction id="13" target="310" />
+    </actions>
+    <models>
+      <raDataModel id="71" />
+      <raDataModel id="72" />
+      <raDataModel id="78" />
+    </models>
+    <events>
+      <!-- shows the app's screen; triggered by the dev hook (state file "open"), see hudtach_app.cpp -->
+      <focusEvent id="60" target="300" />
+    </events>
+    <hmiStates>
+      <hmiState id="300" text="HUD Tachometer">
+        <components>
+          <label id="371" model="71" text="Starting..."><properties><property id="2" value="false"/></properties></label>
+          <label id="372" model="72" text=" "><properties><property id="2" value="false"/></properties></label>
+          <button id="301" action="41" text="Tachometer on / off" />
+          <button id="302" action="13" text="How it works" />
+          <label id="378" model="78" text="HudTach"><properties><property id="2" value="false"/></properties></label>
+        </components>
+      </hmiState>
+      <hmiState id="310" parentId="300" text="How it works">
+        <components>
+          <label id="381" text="The head unit reads engine rpm" />
+          <label id="382" text="and speed from the engine ECU" />
+          <label id="383" text="(read only) and shows an rpm bar" />
+          <label id="384" text="and the gear in the HUD." />
+          <label id="385" text="Orange bar: time to shift." />
+          <label id="386" text="Navigation hints take priority." />
+        </components>
+      </hmiState>
+    </hmiStates>
+  </pluginApp>
+</pluginApps>

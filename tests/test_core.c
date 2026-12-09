@@ -1,0 +1,114 @@
+/* Host tests for ht_core: gear estimate, config parsing, frame batches. */
+#include "ht_core.h"
+#include <assert.h>
+
+static int count_messages(const char *line)
+{
+    int n = 1;
+    if (!*line)
+        return 0;
+    for (; *line; line++)
+        n += *line == ' ';
+    return n;
+}
+
+static void test_config(void)
+{
+    struct ht_config c;
+    ht_config_defaults(&c);
+    assert(c.gears == 8 && c.redline == 6500);
+    assert(ht_config_set(&c, "redline", "6800") == 0 && c.redline == 6800);
+    assert(ht_config_set(&c, "redline", "abc") < 0 && c.redline == 6800);
+    assert(ht_config_set(&c, "redline", "99999") < 0);
+    assert(ht_config_set(&c, "nope", "1") < 0);
+    assert(ht_config_set(&c, "gears", "40,30,20.5,15") == 0 && c.gears == 4 && c.rpm_per_kph[2] == 205);
+    assert(ht_config_set(&c, "gears", "20,30") < 0 && c.gears == 4);         /* must fall */
+    assert(ht_config_set(&c, "gears", "40,,30") < 0);
+    assert(ht_config_set(&c, "gears", "") < 0);
+    assert(ht_config_set(&c, "max_rpm", "7500.5") == 0 && c.max_rpm == 7500);
+    assert(ht_config_set(&c, "gears", "1.2.3") < 0);
+    assert(ht_config_set(&c, "tolerance", "10") == 0 && c.tolerance == 100);
+}
+
+static void test_gear(void)
+{
+    struct ht_config c;
+    struct ht_gear g = { 0, 0, 0 };
+    ht_config_defaults(&c);
+    assert(ht_gear_match(&c, 2790, 50) == 1);     /* 55.8 */
+    assert(ht_gear_match(&c, 1488, 40) == 2);
+    assert(ht_gear_match(&c, 1580, 200) == 8);
+    assert(ht_gear_match(&c, 800, 0) == 0);       /* standing */
+    assert(ht_gear_match(&c, 4000, 50) == 0);     /* clutch / slip: no gear near 80 */
+    /* hysteresis: two samples to show, a brief miss keeps the gear */
+    assert(ht_gear_feed(&g, &c, 1488, 40) == 0);
+    assert(ht_gear_feed(&g, &c, 1488, 40) == 2);
+    assert(ht_gear_feed(&g, &c, 4000, 50) == 2);
+    assert(ht_gear_feed(&g, &c, 1000, 40) == 2);  /* 25 = 3rd, first sample */
+    assert(ht_gear_feed(&g, &c, 1000, 40) == 3);
+    for (int i = 0; i < 6; i++)
+        ht_gear_feed(&g, &c, 4000, 50);
+    assert(g.shown == 0);
+    assert(ht_gear_feed(&g, &c, 1000, 40) == 0 && ht_gear_feed(&g, &c, 800, 2) == 0);  /* stopped */
+}
+
+static void test_frames(void)
+{
+    struct ht_config c;
+    struct ht_bar b;
+    char line[HT_BATCH_BYTES];
+    ht_config_defaults(&c);
+    b = ht_bar_for(&c, 3500);
+    assert(b.lit == 60 && b.red_from == 111 && !b.shift);
+    b = ht_bar_for(&c, 99999);
+    assert(b.lit == 120 && b.shift);
+    b = ht_bar_for(&c, -5);
+    assert(b.lit == 0);
+
+    b = ht_bar_for(&c, 3500);
+    assert(ht_batch_bar(&b, line, sizeof line) > 0);
+    /* remove, width, zone colour + rect, lit colour + rect */
+    assert(count_messages(line) == 6);
+    assert(!strncmp(line, "2:220:0020 2:219:002000 2:21b:002002 2:21d:00200000", 51));
+    assert(strstr(line, "2:21b:002004 2:21d:00200000030400000000003c0000003c000c0000000c"));
+    b = ht_bar_for(&c, 6200);
+    ht_batch_bar(&b, line, sizeof line);
+    assert(strstr(line, "2:21b:002002"));     /* shift: orange */
+    b = ht_bar_for(&c, 0);
+    ht_batch_bar(&b, line, sizeof line);
+    assert(count_messages(line) == 4);        /* no lit part */
+    b = ht_bar_for(&c, 7000);
+    ht_batch_bar(&b, line, sizeof line);
+    assert(count_messages(line) == 4);        /* bar full: no zone left */
+    assert(ht_batch_bar(&b, line, 20) < 0);
+
+    for (int gear = 0; gear <= 9; gear++) {
+        int n = ht_batch_gear(gear, line, sizeof line);
+        static const int rects[10] = { 0, 1, 5, 5, 4, 5, 6, 3, 7, 6 };
+        assert(n > 0 && count_messages(line) == (gear ? 3 + rects[gear] : 1));
+    }
+    assert(ht_batch_show(line, sizeof line) > 0 && count_messages(line) == 5);
+    assert(ht_batch_hide(line, sizeof line) > 0 && count_messages(line) == 5);
+}
+
+static void test_cds(void)
+{
+    struct ht_cds d;
+    assert(ht_cds_parse("3100 125 7 0\n", &d) && d.rpm == 3100 && d.kph == 125 && d.gear == 7 && d.shift == 0);
+    assert(ht_cds_parse("800 -1 -1 -1", &d) && d.kph == -1 && d.gear == -1);
+    assert(ht_cds_parse("900", &d) && d.rpm == 900 && d.kph == -1 && d.shift == -1);
+    assert(!ht_cds_parse("-1 30 5 0", &d));
+    assert(!ht_cds_parse("", &d) && !ht_cds_parse("x", &d));
+    assert(ht_cds_gear(5) == 1 && ht_cds_gear(12) == 8);
+    assert(!ht_cds_gear(4) && !ht_cds_gear(1) && !ht_cds_gear(3) && !ht_cds_gear(15) && !ht_cds_gear(-1));
+}
+
+int main(void)
+{
+    test_cds();
+    test_config();
+    test_gear();
+    test_frames();
+    puts("all hudtach core tests passed");
+    return 0;
+}
