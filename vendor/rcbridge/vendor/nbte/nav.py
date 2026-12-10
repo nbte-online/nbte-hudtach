@@ -1,7 +1,7 @@
 """Nav hints on the cluster and head-up display: maneuver arrow + distance, drawn by the display firmware itself.
 
     python3 -m nbte.nav dump right 150 m [TARGET]        print the HUDTerminal messages
-    python3 -m nbte.nav hudsend right 150 m [TARGET]     print the head unit command line (apps/hudsend)
+    python3 -m nbte.nav hudsend right 150 m [TARGET]     print the head unit command line (sdk/native/hudsend)
     python3 -m nbte.nav hudsend-hide [TARGET]
     python3 -m nbte.nav c-header                         the profiles and arrows as C tables
                                                          (apps/playnav/src/pn_arrows.h)
@@ -15,7 +15,7 @@ Profiles (handles, plane geometry, text encoding) differ per cluster generation:
   6WA      instance 0, frame 1, distance/unit 3/4, picture 5 (6 is its hidden twin), glyph box (70,20)-(170,120)
            with a 4 px margin, text encoding 00 = UTF-16BE with a 00 00 terminator; a comma blanks the text.
 
-Pure message building, no I/O: transports live with their users (the emulator's kombi_nav, apps/hudsend on the car).
+Pure message building, no I/O: transports live with their users (the emulator's kombi_nav, sdk/native/hudsend on the car).
 """
 import math
 import struct

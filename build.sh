@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build HUD Tach: the QNX daemon (hudtach-qnx), the HMI screen plugin (libHudTach.so -> HudTach) once
-# src/hudtach_app.cpp exists, and stage the plugin folder with hudsend (apps/hudsend) for the installer.
+# src/hudtach_app.cpp exists, and stage the plugin folder with hudsend (sdk/native/hudsend) for the installer.
 # Host builds for tests: build/hudtach-host, build/test_core.
 set -euo pipefail
 cd "$(dirname "$0")"
