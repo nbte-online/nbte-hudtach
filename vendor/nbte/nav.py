@@ -15,7 +15,8 @@ Profiles (handles, plane geometry, text encoding) differ per cluster generation:
   6WA      instance 0, frame 1, distance/unit 3/4, picture 5 (6 is its hidden twin), glyph box (70,20)-(170,120)
            with a 4 px margin, text encoding 00 = UTF-16BE with a 00 00 terminator; a comma blanks the text.
 
-Pure message building, no I/O: transports live with their users (the emulator's kombi_nav, sdk/native/hudsend on the car).
+Pure message building, no I/O: transports live with their users (the emulator's kombi_nav,
+sdk/native/hudsend on the car).
 """
 import math
 import struct
