@@ -12,8 +12,10 @@ Profiles (handles, plane geometry, text encoding) differ per cluster generation:
   6WB      instance 0, nav area 0x17, distance/unit 0x1B/0x1C, plane 0x20 (0x1F is its hidden twin), 221 x 158 px,
            text encoding 01 = ISO-8859-15 with one NUL.
   6WB HUD  instance 2, same handles, plane 120 x 72 px. Shown only with HUD navigation coded and selected.
-  6WA      instance 0, frame 1, distance/unit 3/4, picture 5 (6 is its hidden twin), glyph box (70,20)-(170,120)
-           with a 4 px margin, text encoding 00 = UTF-16BE with a 00 00 terminator; a comma blanks the text.
+  6WA      instance 0, frame 1, distance/unit 3/4, picture 5 (6 is its hidden twin), glyph box (20,-10)-(120,90)
+           with a 4 px margin (car-tested 2026-12-10: the box (70,20)-(170,120) sat low right on the HUD; 50 px left
+           and 30 px up is right), text encoding 00 = UTF-16BE with a 00 00 terminator; a comma blanks the text.
+           The 6WA mirrors its nav area (picture and texts) onto the HUD.
 
 Pure message building, no I/O: transports live with their users (the emulator's kombi_nav,
 sdk/native/hudsend on the car).
@@ -139,7 +141,7 @@ PROFILES = {
     "6wb-hud": Profile("6wb-hud", hudterm.HEAD_UP_DISPLAY, area=0x17, distance=0x1B, unit=0x1C, plane=0x20,
                        twin=0x1F, encode=_latin9, transform=_scale(0.45, dx=10), emulated=True),
     "6wa": Profile("6wa", hudterm.CLUSTER, area=1, distance=3, unit=4, plane=5, twin=6,
-                   encode=_utf16, transform=_fit(74, 24, 166, 116), emulated=False),
+                   encode=_utf16, transform=_fit(24, -6, 116, 86), emulated=False),
 }
 
 TARGETS = {

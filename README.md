@@ -6,10 +6,13 @@ Status: **0.2.0, works in the emulator** (a real head-unit image). Not yet run o
 
 ## What's on the HUD
 
-- A horizontal 120 px rpm bar at the top of the navigation area: white, with a thin orange band before the redline.
-- From `shift` rpm the whole bar turns orange — the shift cue.
-- A large gear digit under the bar (seven-segment: the HUD fills the holes in a concave polygon, so 6/8/9 cannot be
-  drawn as one outline).
+- An F80-style comb tachometer: white teeth up to the redline, red after it; teeth not reached yet are short stubs.
+  From `shift` rpm the whole comb turns red — the shift cue. Same look on the 6WB HUD and on the 6WA (text-mode
+  cluster), where it was first tried on a car (2026-12-10).
+- Above the comb: the gear (P R N D or 1..8) and the rpm in thousands ("5.7"), seven-segment digits. Their sizes
+  (50..200 %) and the position of the comb, the gear and the rpm are set on the HudTach screen (sliders) and kept in
+  `/var/opt/hudtach/layout.conf`, which survives updates. While the screen is open a sample frame is shown.
+- `style=bar` in `hudtach.conf` brings back the older 6WB look: a solid bar with an orange band and a large gear.
 - Speed is drawn by the HUD itself, as always.
 - Engine idle for 3 s — everything hides. Nothing is shown until the first revolution.
 
@@ -22,7 +25,8 @@ head-unit CDS (Car Data Service) --plugin subscribes--> /dev/shmem/hudtach/cds "
    --> hudsend -s 2 (one session, an stdin line = a packet) --> HUDTerminal inst 2: plane 0x20, twin 0x1F
 ```
 
-- CDS: `engine.RPMSpeed`, `driving.speedActual`, `driving.gear` (1 N, 2 R, 3 P, 4 D, 5..12 = D1..D8),
+- CDS: `engine.RPMSpeed`, `driving.speedActual`, `driving.gear` (1 N, 2 R, 3 P, 4 D, 5..12 = D1..D8; on the car 2026-12-10: P/R/N confirmed, S and manual send the same 5..12 as D, shiftIndicator stayed 0;
+  on a 6WA HudTach shows P R N D),
   `driving.shiftIndicator` (logged only, values not yet known). The CDS `driving.gear` values come from the open
   MGD4096/IDRIVE_GAUGE_APP description (verified there on an F40). In the emulator CDS gives speed and gear 0 but no
   rpm, so the fallback path through the ECU is used there. The subscription and first values — in
@@ -39,6 +43,9 @@ head-unit CDS (Car Data Service) --plugin subscribes--> /dev/shmem/hudtach/cds "
 
 | key | default | what it is |
 |---|---|---|
+| `display` | `hud` (or `6wa` when PlayNav found a 6WA) | `hud` 6WB HUD, `6wa` text-mode cluster, `cluster` |
+| `style` | `comb` | `bar`: the solid 6WB bar instead of the comb (HUD only) |
+| `show` | `always` | `sport`: on the display only in SPORT, SPORT+ and DSC OFF (driving experience switch). While the car has sent no mode it stays on (also read from `/var/opt/hudtach/layout.conf`, which survives updates) |
 | `max_rpm` | 7000 | end of the bar |
 | `redline` | 6500 | start of the redline |
 | `shift` | 6000 | the bar turns orange from this rpm |

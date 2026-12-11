@@ -7,9 +7,15 @@
 // text 4x a second while the screen is in use, and otherwise only looks for a review request every 2 s.
 //
 // ids shared with HudTach.xml:
-//   hmiState 300  main: two status lines (raDataModel 71, 72), button Tachometer on / off (raAction 41),
+//   hmiState 300  main: two status lines (raDataModel 71, 72), button Tachometer (raAction 41, label raDataModel 79: "Tachometer: on"),
 //                 How it works (hmiAction 13 -> 310), version label (raDataModel 78)
 //   hmiState 310  explanation (static labels)
+//   hmiState 320  Position on the HUD (hmiAction 14 from 300): note (raDataModel 127), six sliders 321..326 (gauge,
+//                 raGaugeModel 121..126, 0..80 step 2, 40 = the default place; press 101,103..111, turn 102,104..112)
+//                 for bar / gear / rpm x and y, Back to the default place (raAction 113). Every turn writes
+//                 /var/opt/hudtach/layout.conf (outside the plugin folder: an update keeps it) and the state file
+//                 "preview" (unix time + 60 s): the daemon draws a sample frame while it is in the future and reads the
+//                 layout again within ~1 s, so the owner sees the HUD move while turning.
 //   focusEvent 60 shows hmiState 300 (the dev hook: state file "open")
 // Car data: ~2 s after onInit the plugin subscribes to the HMI's Car Data Service (engine.RPMSpeed,
 // driving.speedActual, driving.gear, driving.shiftIndicator) and keeps /dev/shmem/hudtach/cds up to date for the
@@ -19,14 +25,31 @@
 #include "bmw_pluginapp.hpp"
 #include "nbte_apps.hpp"
 #include "nbte_dev.hpp"
+#include "nbte_drive_cds.hpp"
+#include "ht_core.h"
 
-#define HT_APP_VERSION "0.2.1"
+#define HT_APP_VERSION "0.5.0"
 
 namespace {
 
 const unsigned kMainState = 300;
 const unsigned kActToggle = 41;
 const unsigned kLineModel0 = 71, kLineCount = 2, kVersionModel = 78;
+const unsigned kButtonModel = 79;
+const unsigned kInfoState = 310, kPositionState = 320;
+// Sliders 0..5 move (raGaugeModel 121..126, 0..80 step 2, 40 = the default place); 6, 7 size the gear and the
+// rpm digits (131, 132: 0..30 step 1, size 50 + 5 * value percent, 10 = 100 %). Press action, turn = press + 1.
+struct SliderIds { unsigned model, component, press; int step, max; };
+const SliderIds kSliders[] = {
+    {121, 321, 101, 2, 80}, {122, 322, 103, 2, 80}, {123, 323, 105, 2, 80},
+    {124, 324, 107, 2, 80}, {125, 325, 109, 2, 80}, {126, 326, 111, 2, 80},
+    {131, 331, 115, 1, 30}, {132, 332, 117, 1, 30}};
+const unsigned kSliderCount = sizeof kSliders / sizeof kSliders[0], kMoveSliders = 6;
+const unsigned kActReset = 113, kNoteModel = 127;
+const int kSliderMid = 40;                        // raGaugeModel 0..80: 40 = no offset
+const long kPreviewS = 60;                        // the sample frame stays this long after the last turn
+const char* const kLayoutDir = "/var/opt/hudtach";
+const char* const kLayoutPath = "/var/opt/hudtach/layout.conf";               // screen.txt line 3, "Tachometer: on", on the button (T41)
 const char* const kStateDir = "/dev/shmem/hudtach";
 const char* const kLogPath = "/dev/shmem/hudtach-app.log";
 const unsigned kOpenScreenEvent = 60;            // <focusEvent> whose target is kMainState
@@ -90,6 +113,11 @@ void showLines(bmw::PluginApp* app, const char* text) {
         line[j] = 0;
         app->updateModel(kLineModel0 + i, j ? line : " ");
     }
+    char label[64];                              // an older daemon writes no label: the XML text stays
+    size_t j = 0;
+    while (*p && *p != '\n' && j + 1 < sizeof label) label[j++] = *p++;
+    label[j] = 0;
+    if (j) app->updateModel(kButtonModel, label);
 }
 
 bool findServer() {
@@ -168,8 +196,9 @@ void cdsSubscribe(bmw::PluginApp* app) {
         d.stub = kCdsStubs[i];
         app->cdsAddPropertyChangedEventHandler(name, 0, d);
     }
+    nbte::drive::subscribe(app);                 // driving.mode -> /dev/shmem/nbte/drive, for show=sport
     g_cdsOn = true;
-    alog("CDS: %d handlers registered", kCdsCount);
+    alog("CDS: %d handlers registered (+ driving.mode)", kCdsCount);
 }
 
 void cdsUnsubscribe(bmw::PluginApp* app) {
@@ -178,6 +207,7 @@ void cdsUnsubscribe(bmw::PluginApp* app) {
         bmw::BasicString<char> name(kCdsNames[i]);
         app->cdsRemovePropertyChangedEventHandler(name);
     }
+    nbte::drive::unsubscribe(app);
     g_cdsOn = false;
     char path[128];
     statePath(path, sizeof path, "cds");
@@ -204,6 +234,12 @@ void pollRun(void*) {
     if (!app) { g_polling = false; return; }
     openOnRequest(app);
     if (++g_runs == 2) cdsSubscribe(app);        // ~2 s after onInit, like other plugins do
+    nbte::drive::refresh();
+    static int s_loggedMode = -2;                // each new mode once: the numbers are what the car really sends
+    if (nbte::drive::state().last.mode != s_loggedMode) {
+        s_loggedMode = nbte::drive::state().last.mode;
+        alog("driving.mode = %d (%s)", s_loggedMode, nbte_drive_name(s_loggedMode));
+    }
     bool inUse = g_polls < kMaxPolls;
     if (inUse) { showStatus(app); ++g_polls; }
     app->post(reinterpret_cast<bmw::Runnable*>(&g_poll), inUse ? kPollMs : kIdlePollMs);
@@ -265,6 +301,132 @@ void ensureServer() {
     spawnServer();
 }
 
+// ---- Position on the HUD ----------------------------------------------------------------------------------------
+// Slider i: 0 bar x, 1 bar y, 2 gear x, 3 gear y, 4 rpm x, 5 rpm y. "up/down" sliders: right = up (y down).
+int* layoutField(struct ht_layout* l, unsigned i) {
+    int* f[kSliderCount] = {&l->bar_x, &l->bar_y, &l->gear_x, &l->gear_y, &l->rpm_x, &l->rpm_y,
+                            &l->gear_size, &l->rpm_size};
+    return f[i];
+}
+int sliderOf(unsigned i, int v) {
+    if (i >= kMoveSliders) return (v - HT_SIZE_MIN) / 5;
+    return kSliderMid + (i & 1 ? -v : v);
+}
+int offsetOf(unsigned i, int slider) {
+    if (i >= kMoveSliders) return HT_SIZE_MIN + 5 * slider;
+    return i & 1 ? kSliderMid - slider : slider - kSliderMid;
+}
+
+struct ht_layout g_layout;
+unsigned g_sliderLogs;                           // the first values only: the log stays small
+
+void readLayout() {
+    char text[256];
+    if (readText(kLayoutPath, text, sizeof text) < 0) text[0] = 0;
+    ht_layout_parse(&g_layout, text);
+}
+
+bool saveLayout() {                               // whole file through a temp name: never half written
+    char text[256], tmp[96];
+    int n = ht_layout_format(&g_layout, text, sizeof text);
+    if (n < 0) return false;
+    mkdir(kLayoutDir, 0775);
+    snprintf(tmp, sizeof tmp, "%s.tmp", kLayoutPath);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0664);
+    if (fd < 0) { alog("layout: cannot write %s, errno %d", tmp, qm_errno); return false; }
+    bool ok = write(fd, text, (size_t)n) == n;
+    close(fd);
+    if (!ok || rename(tmp, kLayoutPath) != 0) { alog("layout: save failed, errno %d", qm_errno); unlink(tmp); return false; }
+    return true;
+}
+
+void setPreview(long until) {                     // 0: off
+    char path[128], text[32];
+    statePath(path, sizeof path, "preview");
+    if (!until) { unlink(path); return; }
+    mkdir(kStateDir, 0777);
+    int n = snprintf(text, sizeof text, "%ld\n", until);
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (fd >= 0) { write(fd, text, (size_t)n); close(fd); }
+}
+
+void setVisible(bmw::PluginApp* app, unsigned component, bool visible) {
+    bmw::Parcel p(visible);
+    app->setProperty(component, bmw::kPropVisible, p);
+}
+
+void showNote(bmw::PluginApp* app, bool saved) {
+    char note[96];
+    if (!saved) snprintf(note, sizeof note, "Could not save the position");
+    else if (g_layout.bar_x || g_layout.bar_y || g_layout.gear_x || g_layout.gear_y || g_layout.rpm_x || g_layout.rpm_y)
+        snprintf(note, sizeof note, "Bar %+d %+d  Gear %+d %+d  Rpm %+d %+d", g_layout.bar_x, -g_layout.bar_y,
+                 g_layout.gear_x, -g_layout.gear_y, g_layout.rpm_x, -g_layout.rpm_y);
+    else snprintf(note, sizeof note, "The HUD shows a sample frame");
+    app->updateModel(kNoteModel, note);
+}
+
+void showSliders(bmw::PluginApp* app) {
+    // All of them always: the rpm digits are drawn on the 6WA (mirrored onto the HUD), and the display is known only
+    // after the daemon found it; a slider that hides itself looks like a missing setting.
+    for (unsigned i = 0; i < kSliderCount; i++) {
+        app->updateModel(kSliders[i].model, sliderOf(i, *layoutField(&g_layout, i)));
+        setVisible(app, kSliders[i].component, true);
+    }
+}
+
+// While the gauge turns, its changeAction value is the old value +-1 (40 -> 42 arrives as 41): only the press that
+// ends the edit gives the gauge's real value. A turn is taken as whole steps from where the slider was, so the HUD
+// preview and layout.conf follow the knob and never get the in-between values.
+int turnedTo(int from, int reported, int step) {
+    int d = reported - from;
+    if (!d || step <= 1) return reported;
+    int k = ((d < 0 ? -d : d) + step - 1) / step;
+    return from + (d < 0 ? -k : k) * step;
+}
+
+void onSliderValue(unsigned i, const bmw::Parcel& args, bool press) {
+    int reported = 0;
+    if (!g_live || !args.readInt32(reported)) return;
+    int value = press ? reported : turnedTo(sliderOf(i, *layoutField(&g_layout, i)), reported, kSliders[i].step);
+    if (value < 0) value = 0;
+    if (value > kSliders[i].max) value = kSliders[i].max;
+    int offset = offsetOf(i, value);
+    if (g_sliderLogs < 40) { g_sliderLogs++; alog("slider %u %s %d -> %d", i, press ? "press" : "turn", reported, value); }
+    setPreview((long)time(0) + kPreviewS);
+    if (*layoutField(&g_layout, i) == offset) return;
+    *layoutField(&g_layout, i) = offset;
+    bool saved = saveLayout();
+    showNote(g_live, saved);
+    ensureServer();
+}
+template <unsigned I, bool Press> bool onSlider(void*, const bmw::Parcel& args) {
+    onSliderValue(I, args, Press);
+    return true;
+}
+
+bool onReset(void*, const bmw::Parcel&) {
+    if (!g_live) return true;
+    ht_layout_defaults(&g_layout);
+    bool saved = saveLayout();
+    alog("layout: back to the default place");
+    showSliders(g_live);
+    showNote(g_live, saved);
+    setPreview((long)time(0) + kPreviewS);
+    return true;
+}
+
+bool onPositionFocus(void*, const bmw::Parcel&) {
+    if (!g_live) return true;
+    ensureServer();
+    readLayout();
+    showSliders(g_live);
+    showNote(g_live, true);
+    setPreview((long)time(0) + kPreviewS);
+    return true;
+}
+
+bool onInfoFocus(void*, const bmw::Parcel&) { setPreview(0); return true; }
+
 // ---- handlers -----------------------------------------------------------------------------------------------
 // The daemon looks for its switch file in the state folder about eight times a second.
 // Removes the file or, when there was none, creates it; true when it exists afterwards.
@@ -285,6 +447,7 @@ bool onToggle(void*, const bmw::Parcel&) {
     return true;
 }
 bool onMainFocus(void*, const bmw::Parcel&) {
+    setPreview(0);                               // back from Position on the HUD: the sample frame goes
     if (g_live) { ensureServer(); g_shown[0] = 0; showStatus(g_live); startPolling(g_live); }
     return true;
 }
@@ -303,6 +466,21 @@ bool appOnInit(bmw::PluginApp* self) {
     f.object = self;
     f.stub = &onMainFocus;
     self->addHandler(kMainState, bmw::kHandlerFocus, f);
+    f.stub = &onPositionFocus;
+    self->addHandler(kPositionState, bmw::kHandlerFocus, f);
+    f.stub = &onInfoFocus;
+    self->addHandler(kInfoState, bmw::kHandlerFocus, f);
+    static bool (* const presses[kSliderCount])(void*, const bmw::Parcel&) = {
+        &onSlider<0, true>, &onSlider<1, true>, &onSlider<2, true>, &onSlider<3, true>, &onSlider<4, true>,
+        &onSlider<5, true>, &onSlider<6, true>, &onSlider<7, true>};
+    static bool (* const turns[kSliderCount])(void*, const bmw::Parcel&) = {
+        &onSlider<0, false>, &onSlider<1, false>, &onSlider<2, false>, &onSlider<3, false>, &onSlider<4, false>,
+        &onSlider<5, false>, &onSlider<6, false>, &onSlider<7, false>};
+    for (unsigned i = 0; i < kSliderCount; i++) {
+        addAction(self, kSliders[i].press, presses[i]);            // press: the real value
+        addAction(self, kSliders[i].press + 1, turns[i]);          // turn: the old value +-1
+    }
+    addAction(self, kActReset, &onReset);
     bool ok = self->onInit();
     findServer();
     self->updateModel(kVersionModel, "HudTach " HT_APP_VERSION);
@@ -320,6 +498,7 @@ void appOnError(bmw::PluginApp*, unsigned code, const bmw::BasicString<char>& te
 
 void appOnFinalize(bmw::PluginApp* self) {
     alog("onFinalize");
+    setPreview(0);
     cdsUnsubscribe(self);
     g_live = 0;
     self->onFinalize();

@@ -61,6 +61,15 @@ def polygons(line, handle):
     return rects
 
 
+def gear_rects(line):
+    """The gear glyph on the twin plane 0x1F; the rpm digits sit right of it, from x 82."""
+    return [r for r in polygons(line, 0x1F) if r[0] < 80]
+
+
+def rpm_rects(line):
+    return [r for r in polygons(line, 0x1F) if r[0] >= 80]
+
+
 class Core(unittest.TestCase):
     def test_c_core(self):
         out = subprocess.run([BIN["core"]], check=True, stdout=subprocess.PIPE).stdout.decode()
@@ -74,7 +83,7 @@ class Daemon(unittest.TestCase):
         with open(os.path.join(work, "samples"), "w") as f:
             f.write("".join("%s\n" % s for s in samples))
         with open(os.path.join(work, "hudtach.conf"), "w") as f:
-            f.write("samples=%s/samples\nsink=%s\n%s" % (work, sink, conf))
+            f.write("samples=%s/samples\nsink=%s\n%s" % (work, sink, conf if "style=" in conf else "style=bar\n" + conf))
         subprocess.run([BIN["daemon"], "serve", "--state", os.path.join(work, "state"), "--dir", work], check=True,
                        timeout=20)
         lines = open(sink).read().splitlines() if os.path.exists(sink) else []
@@ -93,32 +102,66 @@ class Daemon(unittest.TestCase):
         first = words(lines[0])
         self.assertEqual([f for _, f, _ in first[:5]], [hudterm.SET_VISIBILITY] * 5)   # show batch leads
         self.assertEqual(polygons(lines[0], 0x20)[-1], (0, 0, 24, 12))                # 1488 rpm of 7000
-        self.assertEqual(polygons(lines[0], 0x1F), [])                                # gear not confirmed yet
-        self.assertGreater(len(polygons(lines[1], 0x1F)), 1)                          # 2 confirmed
+        self.assertEqual(gear_rects(lines[0]), [])                                # gear not confirmed yet
+        self.assertEqual(len(rpm_rects(lines[0])), 2 + 1 + 5)                     # but the rpm is: "1.5"
+        self.assertGreater(len(gear_rects(lines[1])), 1)                          # 2 confirmed
         self.assertTrue(any(f == hudterm.FILL_COLOR and d[2] == 2 for _, f, d in words(lines[-2])))  # shift: orange
         last = words(lines[-1])                                                       # the end: hide
         self.assertEqual([f for _, f, _ in last], [hudterm.REMOVE_ALL_ITEMS] * 2 + [hudterm.SET_VISIBILITY] * 3)
         self.assertEqual(len(lines), 6)          # same frame twice is not sent again
         self.assertIn("6100 rpm  245 km/h", screen)
 
+    def test_hud_gets_the_car_look_by_default(self):
+        # the 6WB HUD without style=: the comb, the gear and the rpm digits, as the 6WA draws them in the car
+        lines, screen = self.run_daemon(["3000 50 7", "3000 50 7"], "style=comb\n")
+        self.assertEqual(len(lines), 2)                                              # the frame, then hide
+        handles = {int.from_bytes(d[:2], "big") for _, f, d in words(lines[0]) if f == hudterm.IMAGE_ADD_POLYGON}
+        self.assertEqual(handles, {0x20, 0x1F})                                      # HUD handles, not the 6WA's
+        self.assertTrue(all(i == 2 for i, _, _ in words(lines[0])))
+        comb = polygons(lines[0], 0x20)
+        self.assertEqual(min(r[0] for r in comb), 10)                                # the comb from x 10
+        self.assertIn("6WA texts", screen)                                          # the 6WA picture code
+
+    def test_show_sport_hides_it_outside_sport(self):
+        drive = os.path.join(tempfile.mkdtemp(dir=BIN["dir"]), "drive")
+        def mode(n):
+            with open(drive, "w") as f:
+                f.write("v=1 seq=1 t=%d mode=%d name=x\n" % (int(time.time()), n))
+        mode(3)                                                                       # COMFORT: nothing drawn
+        lines, screen = self.run_daemon(["3000 50 7", "3000 50 7"], "show=sport\ndrive=%s\n" % drive)
+        self.assertEqual(lines, [])
+        self.assertIn("Hidden until SPORT mode", screen)
+        mode(4)                                                                       # SPORT: the usual frame
+        lines, _ = self.run_daemon(["3000 50 7", "3000 50 7"], "show=sport\ndrive=%s\n" % drive)
+        self.assertEqual(len(lines), 2)
+        layout = os.path.join(os.path.dirname(drive), "layout.conf")              # the setting kept in /var/opt
+        with open(layout, "w") as f:
+            f.write("bar_x=0\nshow=sport\n")
+        mode(3)
+        lines, _ = self.run_daemon(["3000 50 7", "3000 50 7"], "layout=%s\ndrive=%s\n" % (layout, drive))
+        self.assertEqual(lines, [])
+        os.unlink(drive)                                                              # no mode known: shown
+        lines, _ = self.run_daemon(["3000 50 7", "3000 50 7"], "show=sport\ndrive=%s\n" % drive)
+        self.assertEqual(len(lines), 2)
+
     def test_nothing_until_the_engine_runs(self):
         lines, screen = self.run_daemon(["0 0", "nonsense", "0 0"])
         self.assertEqual(lines, [])
         lines, _ = self.run_daemon(["0 0", "800 0"])
         self.assertEqual(len(lines), 2)                                               # idle bar, then hide
-        self.assertEqual(polygons(lines[0], 0x1F), [])                                # standing: no gear
+        self.assertEqual(gear_rects(lines[0]), [])                                # standing: no gear
 
     def test_config(self):
         lines, _ = self.run_daemon(["3500 50", "3500 50"], "max_rpm=3500\nredline=3000\nshift=3400\ngears=70,40\n")
         rects = polygons(lines[0], 0x20)
         self.assertEqual(rects[-1], (0, 0, 120, 12))                                  # full bar
-        self.assertEqual(len(polygons(lines[1], 0x1F)), 1)                            # 1st: one bar
+        self.assertEqual(len(gear_rects(lines[1])), 1)                            # 1st: one bar
 
     def test_gearbox_gear_wins_over_the_estimate(self):
         # CDS driving.gear 7 = D3 at once (no confirmation), although 1488/40 is 2nd by the ratios; 1 = N: no digit
         lines, _ = self.run_daemon(["1488 40 7", "1488 40 1"])
-        self.assertEqual(len(polygons(lines[0], 0x1F)), 5)                            # 3: five segments
-        self.assertEqual(polygons(lines[1], 0x1F), [])
+        self.assertEqual(len(gear_rects(lines[0])), 5)                            # 3: five segments
+        self.assertEqual(gear_rects(lines[1]), [])
 
     def test_car_data_file_from_the_plugin(self):
         work = tempfile.mkdtemp(dir=BIN["dir"])
@@ -127,15 +170,57 @@ class Daemon(unittest.TestCase):
         with open(os.path.join(state, "cds"), "w") as f:
             f.write("3000 100 8 0\n")                                                # D4
         with open(os.path.join(work, "hudtach.conf"), "w") as f:
-            f.write("sink=%s\n" % sink)
+            f.write("sink=%s\nstyle=bar\n" % sink)
         daemon = subprocess.Popen([BIN["daemon"], "serve", "--state", state, "--dir", work])
         try:
             deadline = time.time() + 5
             while time.time() < deadline and not (os.path.exists(sink) and open(sink).read().count("\n") >= 1):
                 time.sleep(0.05)
             lines = open(sink).read().splitlines()
-            self.assertEqual(len(polygons(lines[0], 0x1F)), 4)                        # 4: four segments
+            self.assertEqual(len(gear_rects(lines[0])), 4)                        # 4: four segments
             self.assertIn("gear 4  (CDS)", open(os.path.join(state, "screen.txt")).read())
+        finally:
+            subprocess.run([BIN["daemon"], "stop", "--state", state], stdout=subprocess.PIPE)
+            daemon.wait(timeout=5)
+
+    def test_settings_preview_and_layout(self):
+        # engine off, settings screen open (state file "preview"): a sample frame at the owner's offsets, redrawn
+        # when the layout file changes, gone when the preview ends
+        work = tempfile.mkdtemp(dir=BIN["dir"])
+        state, sink, layout = os.path.join(work, "state"), os.path.join(work, "sink"), os.path.join(work, "layout.conf")
+        os.mkdir(state)
+        with open(os.path.join(state, "cds"), "w") as f:
+            f.write("-1 -1 -1 -1\n")                                                 # no engine data
+        with open(layout, "w") as f:
+            f.write("bar_x=4\ngear_y=-10\n")
+        with open(os.path.join(state, "preview"), "w") as f:
+            f.write("%d\n" % (time.time() + 30))
+        with open(os.path.join(work, "hudtach.conf"), "w") as f:
+            f.write("sink=%s\nlayout=%s\nstyle=bar\n" % (sink, layout))
+
+        def wait_lines(count):
+            deadline = time.time() + 6
+            while time.time() < deadline and not (os.path.exists(sink) and open(sink).read().count("\n") >= count):
+                time.sleep(0.05)
+            return open(sink).read().splitlines() if os.path.exists(sink) else []
+
+        daemon = subprocess.Popen([BIN["daemon"], "serve", "--state", state, "--dir", work])
+        try:
+            lines = wait_lines(1)
+            bar = polygons(lines[0], 0x20)
+            self.assertEqual(bar[-1][0], 4)                                           # lit bar from x 4
+            gear = gear_rects(lines[0])
+            self.assertEqual(len(gear), 5)                                            # sample gear 3
+            self.assertEqual(min(r[1] for r in gear), 22 - 10)                        # moved 10 up
+            with open(layout, "w") as f:
+                f.write("bar_x=10\ngear_y=-10\n")
+            lines = wait_lines(2)
+            self.assertEqual(polygons(lines[1], 0x20)[-1][0], 10)
+            with open(os.path.join(state, "preview"), "w") as f:
+                f.write("0\n")
+            lines = wait_lines(3)
+            self.assertEqual(polygons(lines[2], 0x20), [])                            # hidden again
+            self.assertIn("layout: bar 10,0 gear 0,-10", open(os.path.join(state, "hudtach.log")).read())
         finally:
             subprocess.run([BIN["daemon"], "stop", "--state", state], stdout=subprocess.PIPE)
             daemon.wait(timeout=5)

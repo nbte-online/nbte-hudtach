@@ -83,7 +83,7 @@ static void test_frames(void)
     assert(ht_batch_bar(&b, line, 20) < 0);
 
     for (int gear = 0; gear <= 9; gear++) {
-        int n = ht_batch_gear(gear, line, sizeof line);
+        int n = ht_batch_gear(gear, "", line, sizeof line);
         static const int rects[10] = { 0, 1, 5, 5, 4, 5, 6, 3, 7, 6 };
         assert(n > 0 && count_messages(line) == (gear ? 3 + rects[gear] : 1));
     }
@@ -103,8 +103,81 @@ static void test_cds(void)
     assert(!ht_cds_gear(4) && !ht_cds_gear(1) && !ht_cds_gear(3) && !ht_cds_gear(15) && !ht_cds_gear(-1));
 }
 
+static void test_layout(void)
+{
+    struct ht_layout l;
+    struct ht_bar b;
+    struct ht_config c;
+    char line[HT_BATCH_BYTES], text[200];
+    ht_layout_parse(&l, "# moved\nbar_x = 5\nbar_y=-3\ngear_x=99\nrpm_y=-99\nbogus=1\ngear_y=x\n");
+    assert(l.bar_x == 5 && l.bar_y == -3 && l.gear_x == HT_LAYOUT_RANGE && l.rpm_y == -HT_LAYOUT_RANGE);
+    assert(l.gear_y == 0 && l.rpm_x == 0 && l.gear_size == 100 && l.rpm_size == 100);
+    ht_layout_parse(&l, "gear_size=300\nrpm_size=10\n");
+    assert(l.gear_size == HT_SIZE_MAX && l.rpm_size == HT_SIZE_MIN);
+    ht_layout_parse(&l, "# moved\nbar_x = 5\nbar_y=-3\ngear_x=99\nrpm_y=-99\nbogus=1\ngear_y=x\nrpm_size=120\n");
+    assert(ht_layout_set(&l, "nope", "1") < 0 && ht_layout_set(&l, "bar_x", "") < 0 && l.bar_x == 5);
+    assert(ht_layout_format(&l, text, sizeof text) > 0);
+    {
+        struct ht_layout back;
+        ht_layout_parse(&back, text);
+        assert(!memcmp(&back, &l, sizeof l));
+    }
+    assert(ht_layout_format(&l, text, 10) < 0);
+
+    /* the lit bar moved 5 right, 3 up: y clamped to 0 at the top, x right edge clamped to 120 */
+    ht_config_defaults(&c);
+    ht_layout_defaults(&ht_layout);
+    ht_layout.bar_x = 5;
+    ht_layout.bar_y = 2;
+    b = ht_bar_for(&c, 3500);
+    ht_batch_bar(&b, line, sizeof line);
+    assert(strstr(line, "2:21b:002004 2:21d:00200000030400050002004100020041000e0005000e"));
+    ht_layout.bar_y = -3;
+    ht_batch_bar(&b, line, sizeof line);
+    assert(strstr(line, "2:21d:00200000030400050000004100000041000900050009"));
+    /* gear 7 moved 40 left: the top stroke from x 4; 6WA clamps x to 6 (a point at x < 5 drops the polygon) */
+    ht_layout_defaults(&ht_layout);
+    ht_layout.gear_x = -40;
+    ht_batch_gear(7, "", line, sizeof line);
+    assert(strstr(line, "2:21d:001f0000030400040016002400160024001e0004001e"));
+    /* the rpm next to the gear on the HUD: "1.5" = 1 + dot + 5 (2 + 1 + 5 rects); sizes scale both */
+    ht_layout_defaults(&ht_layout);
+    ht_batch_gear(0, "1.5", line, sizeof line);
+    assert(count_messages(line) == 3 + 2 + 1 + 5);
+    assert(strstr(line, "2:21d:001f0000030400590036005b0036005b003f0059003f"));     /* "1": its right stroke, 89..91 x 54..63 */
+    ht_layout.rpm_size = 200;
+    ht_batch_gear(0, "1.5", line, sizeof line);
+    assert(strstr(line, "2:21d:001f0000030400600026006400260064003800600038"));       /* twice as tall, bottoms level (y 38) */
+    ht_layout.gear_size = 50;
+    ht_batch_gear(8, "", line, sizeof line);
+    assert(strstr(line, "2:21d:001f00000304002c002e003c002e003c0032002c0032"));       /* gear 8 at half size: top at y 46, bottom kept at 70 */
+    ht_layout_defaults(&ht_layout);
+    ht_text_mode = 1;
+    ht_instance = 0;
+    ht_layout.gear_x = -30;
+    ht_batch_text("3", "1.5", 0, line, sizeof line);
+    {
+        const char *p = line;
+        while ((p = strstr(p, ":21d:0006")) != 0) {     /* every polygon point of the twin picture at x >= 6 */
+            int n = 0, i;
+            char hex[5] = { 0 };
+            p += 5 + 12;
+            memcpy(hex, p - 2, 2);
+            n = (int)strtol(hex, 0, 16);
+            for (i = 0; i < n; i++) {
+                memcpy(hex, p + i * 8, 4);
+                assert(strtol(hex, 0, 16) >= 6);
+            }
+        }
+    }
+    ht_text_mode = 0;
+    ht_instance = 2;
+    ht_layout_defaults(&ht_layout);
+}
+
 int main(void)
 {
+    test_layout();
     test_cds();
     test_config();
     test_gear();

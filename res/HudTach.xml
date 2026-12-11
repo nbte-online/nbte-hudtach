@@ -8,11 +8,40 @@
       <hmiAction id="20" target="300" />
       <raAction id="41" />
       <hmiAction id="13" target="310" />
+      <hmiAction id="14" target="320" />
+      <!-- sliders 321..326: press 101,103,..111, turn 102,104,..112; Reset 113; sizes 331/332: 115/116, 117/118 -->
+      <raAction id="101" />
+      <raAction id="102" />
+      <raAction id="103" />
+      <raAction id="104" />
+      <raAction id="105" />
+      <raAction id="106" />
+      <raAction id="107" />
+      <raAction id="108" />
+      <raAction id="109" />
+      <raAction id="110" />
+      <raAction id="111" />
+      <raAction id="112" />
+      <raAction id="113" />
+      <raAction id="115" />
+      <raAction id="116" />
+      <raAction id="117" />
+      <raAction id="118" />
     </actions>
     <models>
       <raDataModel id="71" />
       <raDataModel id="72" />
       <raDataModel id="78" />
+      <raDataModel id="79" />
+      <raGaugeModel id="121" increment="2" max="80" min="0" value="40" />
+      <raGaugeModel id="122" increment="2" max="80" min="0" value="40" />
+      <raGaugeModel id="123" increment="2" max="80" min="0" value="40" />
+      <raGaugeModel id="124" increment="2" max="80" min="0" value="40" />
+      <raGaugeModel id="125" increment="2" max="80" min="0" value="40" />
+      <raGaugeModel id="126" increment="2" max="80" min="0" value="40" />
+      <raDataModel id="127" />
+      <raGaugeModel id="131" increment="1" max="30" min="0" value="10" />
+      <raGaugeModel id="132" increment="1" max="30" min="0" value="10" />
     </models>
     <events>
       <!-- shows the app's screen; triggered by the dev hook (state file "open"), see hudtach_app.cpp -->
@@ -23,7 +52,8 @@
         <components>
           <label id="371" model="71" text="Starting..."><properties><property id="2" value="false"/></properties></label>
           <label id="372" model="72" text=" "><properties><property id="2" value="false"/></properties></label>
-          <button id="301" action="41" text="Tachometer on / off" />
+          <button id="301" action="41" model="79" text="Tachometer on / off" />
+          <button id="303" action="14" text="Position on the HUD" />
           <button id="302" action="13" text="How it works" />
           <label id="378" model="78" text="HudTach"><properties><property id="2" value="false"/></properties></label>
         </components>
@@ -36,6 +66,20 @@
           <label id="384" text="and the gear in the HUD." />
           <label id="385" text="Orange bar: time to shift." />
           <label id="386" text="Navigation hints take priority." />
+        </components>
+      </hmiState>
+      <hmiState id="320" parentId="300" text="Position on the HUD">
+        <components>
+          <label id="328" model="127" text="The HUD shows a sample frame"><properties><property id="2" value="false"/></properties></label>
+          <gauge id="321" action="101" changeAction="102" model="121" text="Bar left/right" />
+          <gauge id="322" action="103" changeAction="104" model="122" text="Bar up/down" />
+          <gauge id="323" action="105" changeAction="106" model="123" text="Gear left/right" />
+          <gauge id="324" action="107" changeAction="108" model="124" text="Gear up/down" />
+          <gauge id="325" action="109" changeAction="110" model="125" text="Rpm left/right" />
+          <gauge id="326" action="111" changeAction="112" model="126" text="Rpm up/down" />
+          <gauge id="331" action="115" changeAction="116" model="131" text="Gear size" />
+          <gauge id="332" action="117" changeAction="118" model="132" text="Rpm size" />
+          <button id="329" action="113" text="Back to the default place" />
         </components>
       </hmiState>
     </hmiStates>

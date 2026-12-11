@@ -27,6 +27,7 @@ static struct {
     int event_head, event_count;
     int stopped;
     int reply_op;              /* op the cluster answers with */
+    int only_tx4;              /* the cluster refuses type 0 with ErrorAck code 41 (a MINI F5x) */
     int connect_keys;          /* 0: never report the target as up */
     void (*on_internal)(void *, int, int);
     void (*on_process)(int n); /* test hook: called after the n-th (from 1) message request */
@@ -162,8 +163,10 @@ static void react(uint32_t id, struct buffer request)
     } else if (id == 0x02) {
         uint8_t fblock, instance, operation, data[HS_MAX_DATA];
         uint16_t function;
-        uint32_t length;
-        take32(&request); take32(&request); take32(&request); take32(&request);
+        uint32_t length, tx;
+        take32(&request);
+        tx = take32(&request);
+        take32(&request); take32(&request);
         take16(&request); take16(&request);
         fblock = take8(&request);
         instance = take8(&request);
@@ -175,7 +178,12 @@ static void react(uint32_t id, struct buffer request)
         (void)operation;
         queue_message(0x52, 0, 0xCFF, 0xC, 0, data, 0);                    /* unrelated traffic */
         queue_message(fblock, instance, function, 0xC, 4, data, 0);       /* transmission status */
-        queue_message(fblock, instance, function, (uint8_t)fake.reply_op, 0, data, length);
+        if (fake.only_tx4 && tx != 4) {
+            uint8_t refusal[4] = { data[0], data[1], 0x41, 0 };
+            queue_message(fblock, instance, function, 0x9, 0, refusal, 3);
+        } else {
+            queue_message(fblock, instance, function, (uint8_t)fake.reply_op, 0, data, length);
+        }
     }
 }
 
@@ -304,6 +312,44 @@ static void test_error_answers_are_counted(void)
     CHECK(fake.request_count == 5);                     /* both still sent */
 }
 
+static uint32_t sent_transmission(int request)
+{
+    struct buffer b = fake.requests[request].data;
+    take32(&b);
+    return take32(&b);
+}
+
+static void test_code_41_switches_to_transmission_type_4(void)
+{
+    struct hs_message m[2];
+    m[0] = message("0:c04:001f01");
+    m[1] = message("0:204:001701");
+    reset(0xD, 1);
+    fake.only_tx4 = 1;
+    hs_transmission(0, 0);
+    CHECK(hs_run(&g_fake_dsi, m, 2, "nbte-hudsend", 0) == HS_OK);
+    CHECK(fake.request_count == 6);                     /* name, keys, c04 (0), c04 again (4), 204 (4), unregister */
+    CHECK(sent_transmission(2) == 0 && sent_transmission(3) == 4 && sent_transmission(4) == 4);
+    CHECK(hs_transmission_in_use() == 4);
+
+    reset(0xD, 1);                                      /* a cluster that takes 0 is never switched */
+    hs_transmission(0, 0);
+    CHECK(hs_run(&g_fake_dsi, m, 2, "nbte-hudsend", 0) == HS_OK);
+    CHECK(sent_transmission(2) == 0 && sent_transmission(3) == 0 && hs_transmission_in_use() == 0);
+
+    reset(0x9, 1);                                      /* other refusals do not switch either */
+    hs_transmission(0, 0);
+    CHECK(hs_run(&g_fake_dsi, m, 2, "nbte-hudsend", 0) == HS_SOME_FAILED);
+    CHECK(fake.request_count == 5 && hs_transmission_in_use() == 0);
+
+    reset(0xD, 1);                                      /* -x 0: fixed */
+    fake.only_tx4 = 1;
+    hs_transmission(0, 1);
+    CHECK(hs_run(&g_fake_dsi, m, 2, "nbte-hudsend", 0) == HS_SOME_FAILED);
+    CHECK(fake.request_count == 5 && hs_transmission_in_use() == 0);
+    hs_transmission(0, 0);
+}
+
 static void test_target_never_up_is_a_setup_failure(void)
 {
     struct hs_message m = message("0:204:001701");
@@ -416,6 +462,7 @@ int main(void)
     test_parse();
     test_sends_each_message_after_the_previous_answer();
     test_error_answers_are_counted();
+    test_code_41_switches_to_transmission_type_4();
     test_target_never_up_is_a_setup_failure();
     test_client_name_is_sent();
     test_host_mode_registers_the_fblock_and_sends_without_waiting();
