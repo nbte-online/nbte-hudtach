@@ -4,6 +4,18 @@
 
 /* HUDTerminal (FBlock 0x82) functions and the 6WB HUD handles, as in sdk/nbte/hudterm.py and nav.py. */
 #define INST_HUD          2
+
+/* HUDTerminal instance drawn on: 2 = windscreen HUD, 0 = cluster (cars whose cluster has no instance 2) */
+int ht_instance = INST_HUD;
+/* 1 = 6WA cluster (it mirrors its nav texts onto the HUD, but not the drawn planes): the tachometer goes out as the
+ * nav distance text (rpm) and unit text (gear / SHIFT), UTF-16BE, on handles 1 area, 3 distance, 4 unit, 5/6 planes */
+int ht_text_mode = 0;
+#define TEXTAREA_SET_TEXT 0x210
+#define A_AREA            0x01
+#define A_DISTANCE        0x03
+#define A_UNIT            0x04
+#define A_PLANE           0x05
+#define A_TWIN            0x06
 #define SET_VISIBILITY    0x204
 #define LINE_WIDTH        0x219
 #define FILL_COLOR        0x21B
@@ -171,14 +183,94 @@ struct ht_bar ht_bar_for(const struct ht_config *c, int rpm)
 struct line {
     char *out;
     int capacity, length, overflow;
+    int dx, dy;                      /* the owner's offset for the element being drawn (ht_layout) */
 };
+
+struct ht_layout ht_layout;
+
+void ht_layout_defaults(struct ht_layout *l)
+{
+    memset(l, 0, sizeof *l);
+    l->gear_size = l->rpm_size = 100;
+}
+
+int ht_layout_set(struct ht_layout *l, const char *key, const char *value)
+{
+    static const char *const keys[8] = { "bar_x", "bar_y", "gear_x", "gear_y", "rpm_x", "rpm_y", "gear_size",
+                                         "rpm_size" };
+    int *fields[8], lo = -HT_LAYOUT_RANGE, hi = HT_LAYOUT_RANGE;
+    long v;
+    char *end;
+    int i;
+    fields[0] = &l->bar_x; fields[1] = &l->bar_y; fields[2] = &l->gear_x;
+    fields[3] = &l->gear_y; fields[4] = &l->rpm_x; fields[5] = &l->rpm_y;
+    fields[6] = &l->gear_size; fields[7] = &l->rpm_size;
+    for (i = 0; i < 8; i++)
+        if (!strcmp(key, keys[i]))
+            break;
+    if (i == 8)
+        return -1;
+    if (i >= 6) {
+        lo = HT_SIZE_MIN;
+        hi = HT_SIZE_MAX;
+    }
+    v = strtol(value, &end, 10);
+    if (end == value)
+        return -1;
+    if (v > hi)
+        v = hi;
+    if (v < lo)
+        v = lo;
+    *fields[i] = (int)v;
+    return 0;
+}
+
+void ht_layout_parse(struct ht_layout *l, const char *text)
+{
+    char key[16], value[16];
+    ht_layout_defaults(l);
+    while (text && *text) {
+        const char *eol = strchr(text, '\n'), *eq;
+        int n = eol ? (int)(eol - text) : (int)strlen(text), k = 0, v = 0;
+        eq = memchr(text, '=', (size_t)n);
+        if (eq && text[0] != '#') {
+            const char *p;
+            for (p = text; p < eq && k < (int)sizeof key - 1; p++)
+                if (*p != ' ' && *p != '\t' && *p != '\r')
+                    key[k++] = *p;
+            for (p = eq + 1; p < text + n && v < (int)sizeof value - 1; p++)
+                if (*p != ' ' && *p != '\t' && *p != '\r')
+                    value[v++] = *p;
+            key[k] = value[v] = 0;
+            ht_layout_set(l, key, value);
+        }
+        text = eol ? eol + 1 : 0;
+    }
+}
+
+int ht_layout_format(const struct ht_layout *l, char *out, int capacity)
+{
+    int n = snprintf(out, (size_t)capacity,
+                     "bar_x=%d\nbar_y=%d\ngear_x=%d\ngear_y=%d\nrpm_x=%d\nrpm_y=%d\ngear_size=%d\nrpm_size=%d\n",
+                     l->bar_x, l->bar_y, l->gear_x, l->gear_y, l->rpm_x, l->rpm_y, l->gear_size, l->rpm_size);
+    return n < capacity ? n : -1;
+}
+
+#define PICTURE_W 120                /* both planes / pictures: points are kept inside */
+#define PICTURE_H 72
+#define MIN_X_6WA 6
+
+static int clamp(int v, int lo, int hi)
+{
+    return v < lo ? lo : v > hi ? hi : v;
+}
 
 static void put_message(struct line *l, unsigned function, const uint8_t *data, int n)
 {
     static const char digits[] = "0123456789abcdef";
     char head[24];
     int i, need;
-    snprintf(head, sizeof head, "%s%x:%x:", l->length ? " " : "", INST_HUD, function);
+    snprintf(head, sizeof head, "%s%x:%x:", l->length ? " " : "", (unsigned)ht_instance, function);
     need = (int)strlen(head) + 2 * n;
     if (l->overflow || l->length + need + 1 > l->capacity) {
         l->overflow = 1;
@@ -208,9 +300,9 @@ static void put_remove(struct line *l, unsigned handle)
 /* Filled polygon: [handle u16][0 u16][03 filled][n][n x (x s16, y s16)]. */
 static void put_polygon(struct line *l, unsigned handle, const int (*points)[2], int n, int dx, int dy, int unit)
 {
-    uint8_t d[6 + 4 * 32];
+    uint8_t d[6 + 4 * 64];
     int i, at = 6;
-    if (n > 32) {
+    if (n > 64) {
         l->overflow = 1;
         return;
     }
@@ -220,7 +312,9 @@ static void put_polygon(struct line *l, unsigned handle, const int (*points)[2],
     d[4] = 3;
     d[5] = (uint8_t)n;
     for (i = 0; i < n; i++) {
-        int x = dx + points[i][0] * unit, y = dy + points[i][1] * unit;
+        int x = l->dx + dx + points[i][0] * unit, y = l->dy + dy + points[i][1] * unit;
+        x = clamp(x, ht_text_mode ? MIN_X_6WA : 0, PICTURE_W);
+        y = clamp(y, 0, PICTURE_H);
         d[at++] = (uint8_t)((x >> 8) & 0xFF);
         d[at++] = (uint8_t)(x & 0xFF);
         d[at++] = (uint8_t)((y >> 8) & 0xFF);
@@ -246,7 +340,7 @@ static int done(struct line *l)
 
 int ht_batch_bar(const struct ht_bar *bar, char *out, int capacity)
 {
-    struct line l = { out, capacity, 0, 0 };
+    struct line l = { out, capacity, 0, 0, ht_layout.bar_x, ht_layout.bar_y };
     out[0] = 0;
     put_remove(&l, H_PLANE);
     put_handle_byte(&l, LINE_WIDTH, H_PLANE, 0);
@@ -271,28 +365,56 @@ static const int g_segment[7][4] = {
 /* bit 0 = a ... bit 6 = g; 1 is drawn as a centred bar */
 static const unsigned char g_digit[10] = { 0x3F, 0, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F };
 
-int ht_batch_gear(int gear, char *out, int capacity)
+static void put_digits(struct line *l, unsigned handle, const char *s, int x, int y, int w, int h, int t);
+
+/* v at the owner's size (percent), at least 1 */
+static int scaled(int v, int percent)
 {
-    struct line l = { out, capacity, 0, 0 };
-    int i;
+    int r = (v * percent + 50) / 100;
+    return r < 1 ? 1 : r;
+}
+
+#define HUD_RPM_X      82            /* the rpm on the HUD: right of the gear glyph, bottoms level */
+#define HUD_RPM_BOTTOM (GLYPH_Y + 12 * GLYPH_UNIT)
+#define HUD_RPM_W      9
+#define HUD_RPM_H      16
+#define HUD_RPM_T      2
+
+int ht_batch_gear(int gear, const char *rpm, char *out, int capacity)
+{
+    struct line l = { out, capacity, 0, 0, ht_layout.gear_x, ht_layout.gear_y };
+    int i, u = GLYPH_UNIT * ht_layout.gear_size;          /* glyph grid step in hundredths of a pixel */
+#define GX(v) (GLYPH_X + ((v) * u + 50) / 100)
+#define GY(v) (HUD_RPM_BOTTOM - ((12 - (v)) * u + 50) / 100)   /* bottom stays: sizes keep one baseline */
     out[0] = 0;
     put_remove(&l, H_TWIN);
-    if (gear > 0 && gear <= 9) {
+    if ((gear > 0 && gear <= 9) || (rpm && rpm[0])) {
         put_handle_byte(&l, LINE_WIDTH, H_TWIN, 0);
         put_handle_byte(&l, FILL_COLOR, H_TWIN, COLOR_LIT);
+    }
+    if (gear > 0 && gear <= 9) {
         if (gear == 1)
-            put_rect(&l, H_TWIN, GLYPH_X + 3 * GLYPH_UNIT, GLYPH_Y, GLYPH_X + 5 * GLYPH_UNIT, GLYPH_Y + 12 * GLYPH_UNIT);
+            put_rect(&l, H_TWIN, GX(3), GY(0), GX(5), GY(12));
         for (i = 0; i < 7; i++)
             if (g_digit[gear] & (1u << i))
-                put_rect(&l, H_TWIN, GLYPH_X + g_segment[i][0] * GLYPH_UNIT, GLYPH_Y + g_segment[i][1] * GLYPH_UNIT,
-                         GLYPH_X + g_segment[i][2] * GLYPH_UNIT, GLYPH_Y + g_segment[i][3] * GLYPH_UNIT);
+                put_rect(&l, H_TWIN, GX(g_segment[i][0]), GY(g_segment[i][1]), GX(g_segment[i][2]),
+                         GY(g_segment[i][3]));
+    }
+#undef GX
+#undef GY
+    if (rpm && rpm[0]) {
+        int h = scaled(HUD_RPM_H, ht_layout.rpm_size);
+        l.dx = ht_layout.rpm_x;
+        l.dy = ht_layout.rpm_y;
+        put_digits(&l, H_TWIN, rpm, HUD_RPM_X, HUD_RPM_BOTTOM - h, scaled(HUD_RPM_W, ht_layout.rpm_size), h,
+                   scaled(HUD_RPM_T, ht_layout.rpm_size));
     }
     return done(&l);
 }
 
 int ht_batch_show(char *out, int capacity)
 {
-    struct line l = { out, capacity, 0, 0 };
+    struct line l = { out, capacity, 0, 0, 0, 0 };
     out[0] = 0;
     put_handle_byte(&l, SET_VISIBILITY, H_DISTANCE, 0);
     put_handle_byte(&l, SET_VISIBILITY, H_UNIT, 0);
@@ -304,13 +426,271 @@ int ht_batch_show(char *out, int capacity)
 
 int ht_batch_hide(char *out, int capacity)
 {
-    struct line l = { out, capacity, 0, 0 };
+    struct line l = { out, capacity, 0, 0, 0, 0 };
     out[0] = 0;
     put_remove(&l, H_PLANE);
     put_remove(&l, H_TWIN);
     put_handle_byte(&l, SET_VISIBILITY, H_PLANE, 0);
     put_handle_byte(&l, SET_VISIBILITY, H_TWIN, 0);
     put_handle_byte(&l, SET_VISIBILITY, H_AREA, 0);
+    return done(&l);
+}
+
+/* ---- 6WA text frames ---------------------------------------------------------------------------------------- */
+/* The same picture (comb + gear + rpm digits) on the 6WB HUD (instance 2): its own handles, the look the car has. */
+#define TPLANE    (ht_instance == INST_HUD ? H_PLANE : A_PLANE)
+#define TTWIN     (ht_instance == INST_HUD ? H_TWIN : A_TWIN)
+#define TDISTANCE (ht_instance == INST_HUD ? H_DISTANCE : A_DISTANCE)
+#define TUNIT     (ht_instance == INST_HUD ? H_UNIT : A_UNIT)
+#define TAREA     (ht_instance == INST_HUD ? H_AREA : A_AREA)
+
+
+static void put_text16(struct line *l, unsigned handle, const char *ascii)
+{
+    uint8_t d[3 + 2 * 16 + 2];
+    int at = 0;
+    d[at++] = (uint8_t)(handle >> 8);
+    d[at++] = (uint8_t)handle;
+    d[at++] = 0;                                /* 00 = UTF-16BE */
+    for (; *ascii && at < 3 + 2 * 16; ascii++) {
+        d[at++] = 0;
+        d[at++] = (uint8_t)*ascii;
+    }
+    d[at++] = 0;
+    d[at++] = 0;
+    put_message(l, TEXTAREA_SET_TEXT, d, at);
+}
+
+void ht_text_for(const struct ht_config *c, int rpm, int gear, char distance[12], char unit[8])
+{
+    /* gear in the distance text (left on the 6WA HUD), rpm in the unit text (right of it, above the bar): the
+       owner's layout (car 2026-12-10). The unit text shows 3 characters at most: rpm in thousands ("1.5"). */
+    int r;
+    (void)c;                                    /* the shift point shows as the red bar */
+    if (rpm < 0)
+        rpm = 0;
+    if (gear > 0 && gear <= 9)
+        snprintf(distance, 12, "%d", gear);
+    else if (gear >= HT_GEAR_P && gear <= HT_GEAR_D)
+        snprintf(distance, 12, "%c", "PRND"[gear - HT_GEAR_P]);
+    else
+        distance[0] = 0;
+    r = (rpm + 50) / 100;
+    snprintf(unit, 8, "%d.%d", r / 10, r % 10);
+}
+
+/* The 6WA bar: HT_SEGMENTS blocks in picture 5, inside the car-tested glyph box (20,-10)-(120,90). */
+#define SEG_X0   10                       /* leftmost: the 6WA drops a polygon with any point at x < ~5 (car 2026-12-10) */
+#define SEG_W    8
+#define SEG_GAP  2
+#define SEG_Y0   40                       /* owner-picked on the car, 2026-12-10: x10 y40 */
+#define SEG_H    16
+#define COLOR_RED_6WA 3                  /* 6WA palette: 3 is bright red (car photo 2026-12-10), 4 white */
+#define COLOR_RED_6WB 5                  /* 6WB HUD: 3 is dark grey / dark red, 5 orange by day, red at night */
+#define COLOR_RED (ht_instance == INST_HUD ? COLOR_RED_6WB : COLOR_RED_6WA)
+#define SEG_STUB 5                        /* height of an unlit segment */
+
+int ht_segments_for(const struct ht_config *c, int rpm)
+{
+    long lit;
+    if (rpm <= 0 || c->max_rpm <= 0)
+        return 0;
+    lit = ((long)rpm * HT_SEGMENTS + c->max_rpm / 2) / c->max_rpm;
+    return lit > HT_SEGMENTS ? HT_SEGMENTS : (int)lit;
+}
+
+/* One polygon per colour (the 6WA answers ~4 messages a second, so a frame must be few messages): a comb with a
+   base line under segments i0..i1-1, full-height teeth for the lit ones, short stubs for the rest. */
+static void put_comb(struct line *l, int i0, int i1, int lit)
+{
+    int points[2 + 4 * HT_SEGMENTS][2], n = 0, i;
+    int xs = SEG_X0 + i0 * (SEG_W + SEG_GAP), xe = SEG_X0 + i1 * (SEG_W + SEG_GAP) - SEG_GAP;
+    int base = SEG_Y0 + SEG_H, bottom = base + 3;
+    if (i1 <= i0)
+        return;
+    points[n][0] = xe; points[n++][1] = bottom;
+    points[n][0] = xs; points[n++][1] = bottom;
+    for (i = i0; i < i1; i++) {
+        int x = SEG_X0 + i * (SEG_W + SEG_GAP), top = i < lit ? SEG_Y0 : base - SEG_STUB;
+        if (i > i0) {
+            points[n][0] = x; points[n++][1] = base;
+        }
+        points[n][0] = x; points[n++][1] = top;
+        points[n][0] = x + SEG_W; points[n++][1] = top;
+        if (i < i1 - 1) {
+            points[n][0] = x + SEG_W; points[n++][1] = base;
+        }
+    }
+    points[n][0] = xe; points[n++][1] = base;
+    put_polygon(l, TPLANE, (const int (*)[2])points, n, 0, 0, 1);
+}
+
+int ht_batch_segments(const struct ht_config *c, int lit, int shift, char *out, int capacity)
+{   /* F80-style comb: white up to the red zone, red after it; all red at the shift point. The 6WA has no yellow:
+       white (1, 4), bright red (2, 3, 6, 10), dim red (0, 5); 7-9 and 11-15 draw nothing (car 2026-12-10). */
+    struct line l = { out, capacity, 0, 0, ht_layout.bar_x, ht_layout.bar_y };
+    int red_from = shift ? 0 : (int)((long)c->redline * HT_SEGMENTS / c->max_rpm);
+    if (red_from > HT_SEGMENTS)
+        red_from = HT_SEGMENTS;
+    out[0] = 0;
+    put_remove(&l, TPLANE);
+    if (red_from > 0) {
+        put_handle_byte(&l, FILL_COLOR, TPLANE, COLOR_LIT);
+        put_comb(&l, 0, red_from, lit);
+    }
+    if (red_from < HT_SEGMENTS) {
+        put_handle_byte(&l, FILL_COLOR, TPLANE, COLOR_RED);
+        put_comb(&l, red_from, HT_SEGMENTS, lit);
+    }
+    put_handle_byte(&l, SET_VISIBILITY, TPLANE, 1);  /* the 6WA hides the picture after RemoveAll until shown again */
+    return done(&l);
+}
+
+int ht_batch_segments_add(const struct ht_config *c, int from, int lit, int shift, char *out, int capacity)
+{   /* segments from..lit-1 lit since the last frame: full-height teeth drawn over the stubs, nothing erased */
+    struct line l = { out, capacity, 0, 0, 0, 0 };
+    int pass, i, red_from = shift ? 0 : (int)((long)c->redline * HT_SEGMENTS / c->max_rpm);
+    out[0] = 0;
+    for (pass = 0; pass < 2; pass++) {
+        int any = 0;
+        for (i = from; i < lit && i < HT_SEGMENTS; i++) {
+            int x = SEG_X0 + i * (SEG_W + SEG_GAP);
+            if ((i >= red_from) != pass)
+                continue;
+            if (!any++)
+                put_handle_byte(&l, FILL_COLOR, TPLANE, pass ? COLOR_RED : COLOR_LIT);
+            put_rect(&l, TPLANE, x, SEG_Y0, x + SEG_W, SEG_Y0 + SEG_H);
+        }
+    }
+    return done(&l);
+}
+
+/* The rpm drawn as 7-segment digits in the twin picture (handle 6) above the bar: the 6WA centres its texts over
+   the speed, so a text can't sit over the bar; a picture of its own also changes without erasing the bar. */
+#define GEAR_X0 22                        /* left edge: the twin picture cuts a digit at x 10 (car 2026-12-10) */
+#define DIG_X0  46                        /* the rpm, right of the gear, over the bar */
+#define DIG_Y0  18
+#define DIG_W   9
+#define DIG_H   16
+#define DIG_T   2
+#define DIG_GAP 3
+
+static void put_quad(struct line *l, unsigned handle, int x0, int y0, int x1, int y1, int x2, int y2, int x3, int y3)
+{
+    int points[4][2];
+    points[0][0] = x0; points[0][1] = y0;
+    points[1][0] = x1; points[1][1] = y1;
+    points[2][0] = x2; points[2][1] = y2;
+    points[3][0] = x3; points[3][1] = y3;
+    put_polygon(l, handle, (const int (*)[2])points, 4, 0, 0, 1);
+}
+
+/* P R N D for the selector, in the same box and stroke as a digit */
+static void put_letter(struct line *l, unsigned handle, char c, int x, int y, int w, int h, int t)
+{
+    int m = h / 2;
+    put_rect(l, handle, x, y, x + t, y + h);                          /* left stem: all four */
+    switch (c) {
+    case 'P':
+    case 'R':
+        put_rect(l, handle, x, y, x + w, y + t);
+        put_rect(l, handle, x, y + m - t / 2, x + w, y + m - t / 2 + t);
+        put_rect(l, handle, x + w - t, y, x + w, y + m + t / 2);
+        if (c == 'R')
+            put_quad(l, handle, x + w / 2 - 1, y + m, x + w / 2 + t, y + m, x + w, y + h, x + w - t - 1, y + h);
+        break;
+    case 'N':
+        put_rect(l, handle, x + w - t, y, x + w, y + h);
+        put_quad(l, handle, x, y, x + t + 1, y, x + w, y + h, x + w - t - 1, y + h);
+        break;
+    case 'D':
+        put_rect(l, handle, x, y, x + w - t, y + t);
+        put_rect(l, handle, x, y + h - t, x + w - t, y + h);
+        put_rect(l, handle, x + w - t, y + t, x + w, y + h - t);
+        break;
+    }
+}
+
+static void put_digits(struct line *l, unsigned handle, const char *s, int x, int y, int w, int h, int t)
+{
+    static const char *const segs[10] = { "abcdef", "bc", "abged", "abgcd", "fgbc", "afgcd", "afgedc", "abc",
+                                          "abcdefg", "abcdfg" };
+    int m = h / 2;
+    for (; *s; s++) {
+        const char *g;
+        if (*s == '.') {
+            put_rect(l, handle, x, y + h - t, x + t, y + h);
+            x += t + DIG_GAP;
+            continue;
+        }
+        if (*s == 'P' || *s == 'R' || *s == 'N' || *s == 'D') {
+            put_letter(l, handle, *s, x, y, w, h, t);
+            x += w + DIG_GAP;
+            continue;
+        }
+        if (*s == '-') {
+            put_rect(l, handle, x, y + m - t / 2, x + w, y + m - t / 2 + t);
+            x += w + DIG_GAP;
+            continue;
+        }
+        if (*s < '0' || *s > '9')
+            continue;
+        for (g = segs[*s - '0']; *g; g++)
+            switch (*g) {
+            case 'a': put_rect(l, handle, x, y, x + w, y + t); break;
+            case 'b': put_rect(l, handle, x + w - t, y, x + w, y + m + t / 2); break;
+            case 'c': put_rect(l, handle, x + w - t, y + m - t / 2, x + w, y + h); break;
+            case 'd': put_rect(l, handle, x, y + h - t, x + w, y + h); break;
+            case 'e': put_rect(l, handle, x, y + m - t / 2, x + t, y + h); break;
+            case 'f': put_rect(l, handle, x, y, x + t, y + m + t / 2); break;
+            case 'g': put_rect(l, handle, x, y + m - t / 2, x + w, y + m - t / 2 + t); break;
+            }
+        x += w + DIG_GAP;
+    }
+}
+
+int ht_batch_text(const char *distance, const char *unit, int first, char *out, int capacity)
+{   /* distance: the gear ("" = not known: a dash), unit: the rpm ("1.5"); both drawn as digits in the twin picture,
+       the gear big over the start of the bar, the rpm right of it. The cluster's own texts stay empty. */
+    struct line l = { out, capacity, 0, 0, 0, 0 };
+    int h;
+    out[0] = 0;
+    if (first) {
+        put_handle_byte(&l, SET_VISIBILITY, TPLANE, 1);
+        put_text16(&l, TDISTANCE, "");
+        put_text16(&l, TUNIT, "");
+        put_handle_byte(&l, SET_VISIBILITY, TDISTANCE, 0);
+        put_handle_byte(&l, SET_VISIBILITY, TUNIT, 0);
+        put_handle_byte(&l, LINE_WIDTH, TTWIN, 0);
+    }
+    put_remove(&l, TTWIN);
+    put_handle_byte(&l, FILL_COLOR, TTWIN, COLOR_LIT);
+    l.dx = ht_layout.gear_x;
+    l.dy = ht_layout.gear_y;
+    h = scaled(22, ht_layout.gear_size);              /* bottoms level with the rpm at any size */
+    put_digits(&l, TTWIN, distance[0] ? distance : "-", GEAR_X0, DIG_Y0 + DIG_H - h, scaled(13, ht_layout.gear_size),
+               h, scaled(3, ht_layout.gear_size));
+    l.dx = ht_layout.rpm_x;
+    l.dy = ht_layout.rpm_y;
+    h = scaled(DIG_H, ht_layout.rpm_size);
+    put_digits(&l, TTWIN, unit, DIG_X0, DIG_Y0 + DIG_H - h, scaled(DIG_W, ht_layout.rpm_size), h,
+               scaled(DIG_T, ht_layout.rpm_size));
+    l.dx = l.dy = 0;
+    put_handle_byte(&l, SET_VISIBILITY, TTWIN, 1);
+    if (first)
+        put_handle_byte(&l, SET_VISIBILITY, TAREA, 1);
+    return done(&l);
+}
+
+int ht_batch_text_hide(char *out, int capacity)
+{
+    struct line l = { out, capacity, 0, 0, 0, 0 };
+    out[0] = 0;
+    put_remove(&l, TPLANE);
+    put_remove(&l, TTWIN);
+    put_text16(&l, TDISTANCE, "");
+    put_text16(&l, TUNIT, "");
+    put_handle_byte(&l, SET_VISIBILITY, TAREA, 0);
     return done(&l);
 }
 
@@ -334,6 +714,19 @@ int ht_cds_parse(const char *line, struct ht_cds *out)
         line = end;
     }
     return out->rpm >= 0;
+}
+
+int ht_cds_selector(int code)
+{
+    switch (code) {
+    case 1: return HT_GEAR_N;
+    case 2: return HT_GEAR_R;
+    case 3: return HT_GEAR_P;
+    case 4: return HT_GEAR_D;
+    }
+    /* 5..12: the gearbox in D1..D8 - but S and manual send the same codes, so the owner's "D" for now (S1/M1 need
+       another signal, not found yet) */
+    return ht_cds_gear(code) ? HT_GEAR_D : 0;
 }
 
 int ht_cds_gear(int code)

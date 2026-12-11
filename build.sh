@@ -17,7 +17,7 @@ qnx_exe build/hudtach-qnx "${SRC[@]}"
 vendor/hudsend/build.sh > /dev/null
 OUT=${1:-../../packages/HudTach}
 if [[ -f src/hudtach_app.cpp ]]; then
-    qnx_plugin build/HudTach libHudTach.so src/hudtach_app.cpp
+    qnx_plugin build/HudTach libHudTach.so src/hudtach_app.cpp src/ht_core.c
     mkdir -p "$OUT"
     cp build/HudTach build/hudtach-qnx vendor/hudsend/build/hudsend res/HudTach.xml res/HudTach.manifest res/nbtapp.ini "$OUT/"
     sed -n 's/^#define HT_APP_VERSION "\(.*\)"/\1/p' src/hudtach_app.cpp > "$OUT/version.txt"

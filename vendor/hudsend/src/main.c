@@ -11,6 +11,9 @@
  * spaces), sent in order; a batch that arrives while another is going out replaces any batch still waiting
  * (the newest wins). An empty line or the end of input closes the session. Errors only on the output.
  *
+ * Transmission type: 0 by default; a cluster that refuses a message with code 41 ("not available") gets it again
+ * with type 4 and keeps getting 4 (some MINI clusters). -x 0 or -x 4 fixes the type, no switch.
+ *
  * Exit status: 0 every message got a ResultAck, 1 some got an error answer, 2 setup failed, 3 timed out.
  */
 #include "hudsend.h"
@@ -106,8 +109,10 @@ static void *read_batches(void *unused)
 
 static int usage(void)
 {
-    printf("usage: hudsend [-v] [-t SECONDS] [-n CLIENT_NAME] [-f FBLOCK | -H FBLOCK@NODE] INST:FKT[:OP]:HEX...\n"
-           "       hudsend [-v] [-t SECONDS] [-n CLIENT_NAME] -s INST[,INST]   (batches on standard input)\n"
+    printf("usage: hudsend [-v] [-q] [-t SECONDS] [-n CLIENT_NAME] [-x 0|4] [-f FBLOCK | -H FBLOCK@NODE] INST:FKT[:OP]:HEX...\n"
+           "       hudsend [-v] [-t SECONDS] [-n CLIENT_NAME] [-x 0|4] -s INST[,INST]   (batches on standard input)\n"
+           "  -q               do not wait for each reply before the next message\n"
+           "  -x TYPE          DSI transmission type, fixed (default 0, 4 after a refusal with code 41)\n"
            "  -f FBLOCK        control this FBlock (hex) instead of HUDTerminal 82\n"
            "  -H FBLOCK@NODE   host this FBlock here and send its messages to MOST node NODE (hex)\n");
     return HS_SETUP_FAILED;
@@ -123,6 +128,8 @@ int main(int argc, char **argv)
     for (i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-v")) {
             verbose = 1;
+        } else if (!strcmp(argv[i], "-q")) {
+            hs_no_wait(1);
         } else if (!strcmp(argv[i], "-t") && i + 1 < argc) {
             seconds = strtol(argv[++i], 0, 10);
             if (seconds < 1 || seconds > 600)
@@ -131,6 +138,11 @@ int main(int argc, char **argv)
             client_name = argv[++i];
             if (strlen(client_name) > 31)
                 return usage();
+        } else if (!strcmp(argv[i], "-x") && i + 1 < argc) {
+            ++i;
+            if (strcmp(argv[i], "0") && strcmp(argv[i], "4"))
+                return usage();
+            hs_transmission((uint32_t)(argv[i][0] - '0'), 1);
         } else if (!strcmp(argv[i], "-s") && i + 1 < argc) {
             char *at = argv[++i];
             while (*at && streams < 4) {

@@ -13,13 +13,15 @@
 #define EV_CONNECT    0x80000003u    /* u32 n, n x (u16 device address, u16 FBlock key) */
 #define EV_DISCONNECT 0x80000004u    /* u32 n, n x u16 FBlock key */
 
-#define TRANSMISSION_CONTROL 0       /* control channel */
+#define TRANSMISSION_DEFAULT 0       /* the DSI message's transmission type: what every BMW cluster seen so far takes */
+#define TRANSMISSION_ALT     4       /* the stock navigation's own; some MINI clusters take only this one */
 #define VARIANT_TX_CONTROL   1       /* transmission variant holds an eTransmissionTXControl */
 #define KIND_RECEIVED        2       /* received records carry a status word */
 
 #define OP_ERROR_ACK  0x9
 #define OP_RESULT_ACK 0xD
 #define OP_ERROR      0xF
+#define ERR_NOT_AVAILABLE 0x41       /* MOST error code: refused for the transmission type, see on_message */
 
 #define MAX_KEYS 4
 
@@ -68,6 +70,7 @@ struct batch {
 static struct batch g_batches[3];
 static int g_back = 1, g_middle = 0, g_front = 2;
 static int g_streaming;               /* hs_stream_run is the caller */
+static int g_no_wait;                 /* hs_no_wait: send the next message without waiting for the reply */
 static int g_stop;                    /* atomic: end of input; honoured once no batch is waiting */
 static int g_live;                    /* atomic: the loop's channel exists, wake-ups can be posted */
 
@@ -90,6 +93,29 @@ void hs_control(uint8_t fblock)
     g_role.fblock = fblock;
     g_role.host = 0;
     g_role.target = 0;
+}
+
+/* The transmission type of the control messages; switched once from 0 to 4 on a "not available" refusal unless
+ * fixed. Kept for the whole process (stream mode: the whole session). */
+static struct {
+    uint32_t type;
+    int fixed;
+} g_tx = { TRANSMISSION_DEFAULT, 0 };
+
+void hs_transmission(uint32_t type, int fixed)
+{
+    g_tx.type = type;
+    g_tx.fixed = fixed;
+}
+
+void hs_no_wait(int on)
+{
+    g_no_wait = on;
+}
+
+uint32_t hs_transmission_in_use(void)
+{
+    return g_tx.type;
 }
 
 static uint32_t g_app_memory[(HS_APP_BYTES + 3) / 4] __attribute__((aligned(8)));
@@ -311,7 +337,7 @@ static void send_next(void)
     }
     g.dsi->Open(stream);
     put32(stream, g.client);
-    put32(stream, TRANSMISSION_CONTROL);
+    put32(stream, g_tx.type);
     put32(stream, VARIANT_TX_CONTROL);
     put32(stream, 0);                              /* eTransmissionTXControl: default */
     put16(stream, key->device);                    /* target node */
@@ -329,7 +355,7 @@ static void send_next(void)
           key->device);
     if (!send_request(stream, REQ_PROCESS_MESSAGE, g.dsi->CreateId())) {
         g.failed++;
-    } else if (!g_role.host) {
+    } else if (!g_role.host && !g_no_wait) {
         if (g_streaming)
             alarm(STREAM_REPLY_SECONDS);
         return;
@@ -439,6 +465,19 @@ static void on_message(void *stream)
         else
             info("inst %u fkt %03x: ResultAck %s", instance, function, hex);
     } else if (operation == OP_ERROR_ACK || operation == OP_ERROR) {
+        /* ErrorAck carries [sender handle u16][code][info], Error [code][info]. Code 0x41 to a message sent with
+         * type 0: some clusters (MINI F5x) refuse every control message with type 0 and take type 4, so the
+         * same message goes again with 4, and so does everything after it. Never back from 4. */
+        uint8_t code = operation == OP_ERROR_ACK ? (length >= 3 ? data[2] : 0) : (length ? data[0] : 0);
+        if (code == ERR_NOT_AVAILABLE && !g_tx.fixed && g_tx.type == TRANSMISSION_DEFAULT && !g_role.host) {
+            info("inst %u fkt %03x: refused with code 41 on transmission type %u: type %u from now on", instance,
+                 function, (unsigned)g_tx.type, (unsigned)TRANSMISSION_ALT);
+            g_tx.type = TRANSMISSION_ALT;
+            g.next = g.in_flight;
+            g.in_flight = -1;
+            send_next();
+            return;
+        }
         info("inst %u fkt %03x: %s %s", instance, function, operation == OP_ERROR ? "Error" : "ErrorAck", hex);
         g.failed++;
     } else {

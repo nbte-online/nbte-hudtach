@@ -12,27 +12,41 @@
  *   max_rpm=7000 redline=6500 shift=6000     bar end, red zone start, the bar turns orange from here
  *   gears=55.8,37.2,24.9,19.7,15.2,11.8,9.9,7.9   engine rpm at 1 km/h per gear, 1st first; tolerance=7 (percent)
  *   gateway=IP gw_port=6801 tester=F4         when gateway is missing: first Plugins/<any>/gateway-ip.txt
+ *   display=hud|cluster|6wa                    hud = HUDTerminal instance 2 (default); cluster = instance 0 with the
+ *                                              6WB planes; 6wa = instance 0, rpm and gear as the nav texts (the 6WA
+ *                                              cluster has no instance 2 and mirrors only its nav texts onto the HUD).
+ *                                              Unset: 6wa when PlayNav found a 6WA (/dev/shmem/playnav/displays)
  *   gw_sock=/path                              QNX io-pkt instance for the gateway (default: try each one found)
  *   samples=FILE                               tests: "rpm kph" per line instead of the car, the daemon ends at EOF
  *   sink=FILE                                  tests: append the batch lines to FILE instead of running hudsend
+ *   layout=FILE                                where the owner's element offsets live (default
+ *                                              /var/opt/hudtach/layout.conf: bar_x=0 bar_y=0 gear_x=... rpm_y=..., see
+ *                                              ht_layout; the settings screen writes it, read again within ~1 s)
  * State dir (default /dev/shmem/hudtach, RAM): hudtach.pid, screen.txt, hudtach.log, and the switch
- *   off    exists = the tachometer is switched off (the screen's button creates and removes it)
+ *   off      exists = the tachometer is switched off (the screen's button creates and removes it)
+ *   display  written at start: hud, cluster or 6wa (the settings screen reads it)
+ *   preview  "UNTIL" (unix time): the settings screen is open, draw a sample frame (rpm near the red zone, gear 3)
+ *            until then even without engine data, so the owner sees where the elements go
  * Nav hints win: while /dev/shmem/playnav/hud exists (PlayNav has a hint on the HUD) nothing is sent.
  */
 #include "ht_core.h"
+#include "nbte_drive.h"
 #include "rcb_net.h"
 #include "hsfz.h"
 #include <stdarg.h>
 
-#define HT_VERSION "0.2.1"
+#define HT_VERSION "0.5.0"
 #define TICK_US 120000
 #define ENGINE_OFF_S 3               /* no rpm this long: hide */
+#define LAYOUT_TICKS 8               /* the layout file is read again every this many ticks (~1 s) */
+#define LAYOUT_DEFAULT "/var/opt/hudtach/layout.conf"
 #define RETRY_S 3                    /* hudsend ended: start it again after this long */
 #define SIGNAL_TERMINATE 15
 #define SIGNAL_PIPE 13
 #define SIGNAL_HANGUP 1
 #define ECU_ENGINE 0x12
 #define NAV_BUSY "/dev/shmem/playnav/hud"
+#define PLAYNAV_DISPLAYS "/dev/shmem/playnav/displays"
 #ifdef QNX_TARGET
 #define IGNORE_SIGNAL ((qm_sighandler)1)   /* SIG_IGN on QNX */
 #else
@@ -42,6 +56,8 @@
 static char g_state[160] = "/dev/shmem/hudtach";
 static char g_dir[200] = ".";
 static char g_sink[200], g_samples[200], g_gateway[32], g_gw_sock[96];
+static char g_layout_path[200] = LAYOUT_DEFAULT;
+static char g_layout_text[256];          /* what the layout file held at the last read */
 static unsigned g_gw_port = 6801, g_tester = 0xF4;
 static struct ht_config g_config;
 static Hsfz g_hsfz;
@@ -52,6 +68,9 @@ static long g_retry_at;
 static int g_shown;                      /* our frame is on the HUD (show batch sent in this session) */
 static struct ht_bar g_shown_bar;
 static int g_shown_gear = -1;
+static char g_shown_rpm[8];             /* the rpm digits on the HUD at the last frame */
+static char g_shown_text[24];            /* 6WA: distance + unit texts last sent */
+static int g_shown_segments = -1, g_shown_shift = -1;   /* 6WA: the bar last sent */
 static unsigned long g_batches, g_restarts;
 static char g_result[64] = "starting";
 
@@ -152,11 +171,20 @@ static int looks_like_ip(const char *s)
     return dots == 3 && digits;
 }
 
+static int g_show_sport;                     /* show=sport: on the display only in SPORT / SPORT+ / DSC OFF */
+static char g_drive_path[160] = NBTE_DRIVE_PATH;   /* drive=: the plugin's copy of driving.mode (tests point it) */
+static int g_sport_wait;                     /* the frame is hidden right now because the mode is not sport */
+static int g_style_bar;                      /* style=bar: the 6WB HUD's solid bar + gear glyph (style=comb: default) */
+
 static void load_config(void)
 {
     char path[260], text[2048];
     char *line = text;
     ht_config_defaults(&g_config);
+    if (read_small(PLAYNAV_DISPLAYS, text, sizeof text) > 0 && strstr(text, "6wa")) {
+        ht_instance = 0;
+        ht_text_mode = 1;
+    }
     snprintf(path, sizeof path, "%s/hudtach.conf", g_dir);
     if (read_small(path, text, sizeof text) < 0)
         return;
@@ -170,7 +198,11 @@ static void load_config(void)
             *equals = 0;
             trim(key);
             trim(value);
-            if (!strcmp(key, "gateway") && looks_like_ip(value))
+            if (!strcmp(key, "display") && (!strcmp(value, "hud") || !strcmp(value, "cluster") || !strcmp(value, "6wa"))) {
+                ht_instance = strcmp(value, "hud") ? 0 : 2;
+                ht_text_mode = !strcmp(value, "6wa");
+            }
+            else if (!strcmp(key, "gateway") && looks_like_ip(value))
                 snprintf(g_gateway, sizeof g_gateway, "%s", value);
             else if (!strcmp(key, "gw_port"))
                 g_gw_port = (unsigned)strtol(value, 0, 10);
@@ -182,6 +214,14 @@ static void load_config(void)
                 snprintf(g_sink, sizeof g_sink, "%s", value);
             else if (!strcmp(key, "samples"))
                 snprintf(g_samples, sizeof g_samples, "%s", value);
+            else if (!strcmp(key, "layout"))
+                snprintf(g_layout_path, sizeof g_layout_path, "%s", value);
+            else if (!strcmp(key, "show") && (!strcmp(value, "always") || !strcmp(value, "sport")))
+                g_show_sport = !strcmp(value, "sport");
+            else if (!strcmp(key, "drive"))
+                snprintf(g_drive_path, sizeof g_drive_path, "%s", value);
+            else if (!strcmp(key, "style") && (!strcmp(value, "comb") || !strcmp(value, "bar")))
+                g_style_bar = !strcmp(value, "bar");
             else if (ht_config_set(&g_config, key, value) < 0)
                 log_line("hudtach.conf: ignored %s=%s", key, value);
         }
@@ -340,15 +380,21 @@ static int read_car(int *rpm, int *kph, int *cds_gear)
 static int start_session(void)
 {
     static char program[260], name[] = "hudsend", t[] = "-t", seconds[] = "10", n[] = "-n",
-                client[] = "nbte-hudtach", s[] = "-s", instance[] = "2";
+                client[] = "nbte-hudtach", s[] = "-s", instance[] = "2", q[] = "-q";
+    instance[0] = (char)('0' + ht_instance);
     static char env_path[] = "PATH=/proc/boot:/bin:/usr/bin:/sbin:/usr/sbin";
     static char env_lib[] = "LD_LIBRARY_PATH=/proc/boot:/lib:/usr/lib:/opt/sys/lib";
     static char env_sock[80];
-    char *argv[] = { name, t, seconds, n, client, s, instance, 0 }, *envp[4];
+    char *argv[] = { name, t, seconds, n, client, s, instance, 0, 0 }, *envp[4];
     struct qm_inheritance inherit;
     const char *sock = getenv("SOCK");
     int fds[2], null_fd, fd_map[3], envc = 0;
     snprintf(program, sizeof program, "%s/hudsend", g_dir);
+    if (ht_text_mode) {                      /* the 6WA answers ~4 messages a second: don't wait, or the bar lags */
+        argv[5] = q;
+        argv[6] = s;
+        argv[7] = instance;
+    }
     envp[envc++] = env_path;
     envp[envc++] = env_lib;
     if (sock && strlen(sock) < sizeof env_sock - 6) {
@@ -448,10 +494,55 @@ static int send_line(const char *line)
 }
 
 /* Bring the HUD to `bar` and `gear` (show = 0: hide ours). Only what changed goes out, as one batch. */
-static void draw(int show, const struct ht_bar *bar, int gear)
+static void draw_text(int show, int rpm, int gear)
 {
-    char line[3 * HT_BATCH_BYTES];
+    char line[2 * HT_BATCH_BYTES], distance[12], unit[8], both[24];
+    int segments, shift, at = 0, n;
+    if (!show) {
+        if (g_shown && ht_batch_text_hide(line, sizeof line) > 0 && send_line(line))
+            g_shown = 0;
+        return;
+    }
+    ht_text_for(&g_config, rpm, gear, distance, unit);
+    snprintf(both, sizeof both, "%s|%s", distance, unit);
+    segments = ht_segments_for(&g_config, rpm);
+    shift = rpm >= g_config.shift;
+    line[0] = 0;
+    if (g_shown && segments == g_shown_segments && shift == g_shown_shift && !strcmp(both, g_shown_text))
+        return;
+    /* Bar (picture 5) and gear + rpm digits (texts, picture 6) are redrawn apart, each only when it changed: the
+       session runs hudsend -q, so a batch goes out at once and a newer one can't drop it while it waits. */
+    if (g_shown && shift == g_shown_shift && segments >= g_shown_segments)   /* going up: draw over, no erase */
+        n = ht_batch_segments_add(&g_config, g_shown_segments, segments, shift, line, (int)sizeof line);
+    else
+        n = ht_batch_segments(&g_config, segments, shift, line, (int)sizeof line);
+    if (n < 0)
+        return;
+    at = n;
+    if (!g_shown || strcmp(both, g_shown_text)) {
+        if (at)
+            line[at++] = ' ';
+        n = ht_batch_text(distance, unit, !g_shown, line + at, (int)sizeof line - at);
+        if (n < 0)
+            return;
+        at += n;
+    }
+    if (!at || !send_line(line))
+        return;
+    g_shown = 1;
+    g_shown_segments = segments;
+    g_shown_shift = shift;
+    snprintf(g_shown_text, sizeof g_shown_text, "%s", both);
+}
+
+static void draw(int show, const struct ht_bar *bar, int gear, int rpm)
+{
+    char line[3 * HT_BATCH_BYTES], distance[12], unit[8];
     int at = 0, n;
+    if (ht_text_mode) {
+        draw_text(show, rpm, gear);
+        return;
+    }
     if (!show) {
         if (g_shown && ht_batch_hide(line, sizeof line) > 0 && send_line(line))
             g_shown = 0;
@@ -474,10 +565,11 @@ static void draw(int show, const struct ht_bar *bar, int gear)
             return;
         at += n;
     }
-    if (gear != g_shown_gear) {
+    ht_text_for(&g_config, rpm, 0, distance, unit);   /* the rpm in thousands, "1.5" */
+    if (gear != g_shown_gear || strcmp(unit, g_shown_rpm)) {
         if (at)
             line[at++] = ' ';
-        n = ht_batch_gear(gear, line + at, (int)sizeof line - at);
+        n = ht_batch_gear(gear, unit, line + at, (int)sizeof line - at);
         if (n < 0)
             return;
         at += n;
@@ -487,21 +579,36 @@ static void draw(int show, const struct ht_bar *bar, int gear)
     g_shown = 1;
     g_shown_bar = *bar;
     g_shown_gear = gear;
+    snprintf(g_shown_rpm, sizeof g_shown_rpm, "%s", unit);
 }
 
 static void write_screen(int have, int rpm, int kph, int gear, int enabled, int busy)
 {
     char text[400], path[200];
     if (!enabled)
-        snprintf(text, sizeof text, "Tachometer off\n");
+        snprintf(text, sizeof text, "Nothing on the HUD\n");
     else if (busy)
         snprintf(text, sizeof text, "Nav hint on the HUD, waiting\n");
-    else if (!have)
-        snprintf(text, sizeof text, "%s\n", g_samples[0] || g_gateway[0] ? "Engine off / no data" : "Gateway address not set");
-    else
+    else if (g_sport_wait)
+        snprintf(text, sizeof text, "Hidden until SPORT mode\n");
+    else if (!have) {
+        /* the plugin writes the state file "cds" once the HMI's car data reach it; none = the plugin has not been
+           loaded by the HMI yet (after an install iDrive must restart) or the HMI sends nothing */
+        char cds[200];
+        path_in_state(cds, sizeof cds, "cds");
+        snprintf(text, sizeof text, "%s\n", g_samples[0] || g_gateway[0] || access(cds, 0) == 0
+                 ? "Engine off / no data" : "No car data from iDrive yet - restart iDrive");
+    }
+    else {
+        char shown[12] = "-", unused[12];
+        if (gear)
+            ht_text_for(&g_config, 0, gear, shown, unused);   /* 1..9, or P R N D on a 6WA */
         snprintf(text, sizeof text, "%d rpm  %d km/h  gear %s  (%s)\n", rpm, kph < 0 ? 0 : kph,
-                 gear ? (char[2]){ (char)('0' + gear), 0 } : "-", g_source);
-    snprintf(text + strlen(text), sizeof text - strlen(text), "HUD: %s, %lu frames\n", g_result, g_batches);
+                 shown[0] ? shown : "-", g_source);
+    }
+    snprintf(text + strlen(text), sizeof text - strlen(text), "%s: %s, %lu frames\nTachometer: %s\n",
+             ht_text_mode ? "6WA texts" : ht_instance ? "HUD" : "Cluster", g_result, g_batches,
+             enabled ? "on" : "off");     /* the third line is the button's label (T41) */
     path_in_state(path, sizeof path, "screen.txt");
     write_whole(path, text);
 }
@@ -552,12 +659,44 @@ static void on_terminate(int signal_number)
     g_stop = 1;
 }
 
+/* Reads the layout file; when it changed, applies it and makes the next frame a full redraw. Returns 1 on a change. */
+static int reload_layout(void)
+{
+    char text[sizeof g_layout_text];
+    if (read_small(g_layout_path, text, sizeof text) < 0)
+        text[0] = 0;
+    if (!strcmp(text, g_layout_text))
+        return 0;
+    snprintf(g_layout_text, sizeof g_layout_text, "%s", text);
+    ht_layout_parse(&ht_layout, text);
+    if (!strncmp(text, "show=", 5) || strstr(text, "\nshow="))   /* kept in /var/opt: survives updates */
+        g_show_sport = !strncmp(strncmp(text, "show=", 5) ? strstr(text, "\nshow=") + 6 : text + 5, "sport", 5);
+    log_line("layout: bar %d,%d gear %d,%d rpm %d,%d", ht_layout.bar_x, ht_layout.bar_y, ht_layout.gear_x,
+             ht_layout.gear_y, ht_layout.rpm_x, ht_layout.rpm_y);
+    g_shown_bar.lit = -1;                    /* HUD: bar and gear drawn again */
+    g_shown_gear = -1;
+    g_shown_segments = g_shown_shift = -1;   /* 6WA: the whole comb, not an add-on */
+    g_shown_text[0] = 0;
+    return 1;
+}
+
+/* The settings screen is open: state file "preview" holds the unix time it stays on until. */
+static int preview_on(void)
+{
+    char path[200], text[32];
+    path_in_state(path, sizeof path, "preview");
+    if (read_small(path, text, sizeof text) <= 0)
+        return 0;
+    return strtol(text, 0, 10) > (long)time(0);
+}
+
 static int cmd_serve(void)
 {
     char path[200], text[32], socks[4][96];
     struct ht_gear gear_state = { 0, 0, 0 };
     long last_rpm = -100;                    /* nothing on the HUD until the engine runs */
     int other;
+    unsigned long ticks = 0;
     mkdir(g_state, 0775);
     other = running_pid();
     if (other && other != (int)getpid()) {
@@ -568,6 +707,10 @@ static int cmd_serve(void)
     snprintf(text, sizeof text, "%d\n", (int)getpid());
     write_whole(path, text);
     load_config();
+    if (ht_instance == 2 && !g_style_bar)
+        ht_text_mode = 1;                    /* the 6WB HUD gets the car's look: comb, gear and rpm digits */
+    path_in_state(path, sizeof path, "display");     /* the settings screen shows the rpm sliders on the 6WA only */
+    write_whole(path, ht_instance == 2 ? "hud\n" : ht_text_mode ? "6wa\n" : "cluster\n");
     if (g_samples[0]) {
         g_samples_fd = open(g_samples, O_RDONLY);
     } else {
@@ -585,9 +728,13 @@ static int cmd_serve(void)
              : "(none)", g_config.max_rpm, g_config.redline, g_config.shift, g_config.gears, g_sink[0] ? " (sink)" : "");
     snprintf(g_result, sizeof g_result, "waiting for engine data");
     write_screen(0, 0, 0, 0, !state_has("off"), 0);
+    reload_layout();
     while (!g_stop) {
         int enabled = !state_has("off"), busy = access(NAV_BUSY, 0) == 0, rpm = 0, kph = 0, have = 0, gear = 0;
-        int cds_gear = -1;
+        int cds_gear = -1, preview;
+        if (++ticks % LAYOUT_TICKS == 0)
+            reload_layout();
+        preview = enabled && !busy && preview_on();
         if (enabled && !busy) {
             have = read_car(&rpm, &kph, &cds_gear);
             if (have < 0)
@@ -596,6 +743,8 @@ static int cmd_serve(void)
                 last_rpm = (long)time(0);
             if (!have)
                 gear = 0;
+            else if (ht_text_mode && ht_cds_selector(cds_gear))
+                gear = ht_cds_selector(cds_gear);    /* 6WA: P R N D, or the gearbox's gear 1..8 */
             else if (ht_cds_gear(cds_gear))
                 gear = ht_cds_gear(cds_gear);    /* the gearbox's own gear (D1..D8) */
             else if (cds_gear >= 1 && cds_gear <= 4)
@@ -606,11 +755,22 @@ static int cmd_serve(void)
         if (busy) {
             g_shown = 0;                     /* the hint replaced our frame: draw it all again afterwards */
         } else {
-            int show = enabled && (long)time(0) - last_rpm < ENGINE_OFF_S;
-            struct ht_bar bar = ht_bar_for(&g_config, have ? rpm : 0);
-            if (show && !have && g_shown)
+            int show = enabled && (long)time(0) - last_rpm < ENGINE_OFF_S, draw_rpm = have ? rpm : 0, draw_gear = gear;
+            int mode = g_show_sport ? nbte_drive_read_from(g_drive_path, 0) : NBTE_DRIVE_NONE;
+            /* no mode known (old plugin, a car that never sends it): shown as before rather than never */
+            g_sport_wait = show && mode != NBTE_DRIVE_NONE && !nbte_drive_is_sport(mode) && !preview;
+            if (g_sport_wait)
+                show = 0;
+            struct ht_bar bar;
+            if (preview && (!show || !have)) {   /* settings open, engine off: a sample frame to place things by */
+                show = 1;
+                draw_rpm = g_config.shift > 600 ? g_config.shift - 300 : g_config.shift;   /* white, red zone in stubs */
+                draw_gear = 3;
+            }
+            bar = ht_bar_for(&g_config, draw_rpm);
+            if (show && !have && !preview && g_shown)
                 bar = g_shown_bar;           /* one missed read: keep the frame */
-            draw(show, &bar, gear);
+            draw(show, &bar, draw_gear, draw_rpm);
         }
         write_screen(have > 0, rpm, kph, gear, enabled, busy);
         if (!g_samples[0] || !g_sink[0])
@@ -618,7 +778,7 @@ static int cmd_serve(void)
     }
     g_retry_at = 0;
     if (access(NAV_BUSY, 0) != 0)
-        draw(0, &g_shown_bar, 0);
+        draw(0, &g_shown_bar, 0, 0);
     end_session();
     if (!g_samples[0])
         hsfz_close(&g_hsfz);

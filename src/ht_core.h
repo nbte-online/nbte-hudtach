@@ -12,6 +12,9 @@
 #define HT_CORE_H
 
 #include "qnxmini.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 #define HT_MAX_GEARS   10
 #define HT_BAR_WIDTH   120
@@ -26,7 +29,33 @@ struct ht_config {
     int tolerance;                   /* a gear matches when rpm/kph is within this many permille of its value */
 };
 
+extern int ht_text_mode;             /* 1: 6WA texts (rpm + gear), see ht_batch_text */
+extern int ht_instance;              /* HUDTerminal instance: 2 HUD (default), 0 cluster */
+
 void ht_config_defaults(struct ht_config *c);
+
+/* Where the owner moved each element, in HUD pixels from its default place (+x right, +y down). Kept in
+ * /var/opt/hudtach/layout.conf (outside the plugin folder, so an update keeps it); the settings screen's sliders write
+ * it, the daemon reads it again when it changes. Points are clamped to the picture (the 6WA drops a polygon with a
+ * point at x < ~5). */
+#define HT_LAYOUT_RANGE 40
+struct ht_layout {
+    int bar_x, bar_y;                /* the rpm bar (HUD) / the segment comb (6WA) */
+    int gear_x, gear_y;              /* the gear */
+    int rpm_x, rpm_y;                /* the rpm digits */
+    int gear_size, rpm_size;         /* percent of the designed size, HT_SIZE_MIN..HT_SIZE_MAX (100 = as designed) */
+};
+#define HT_SIZE_MIN 50
+#define HT_SIZE_MAX 200
+extern struct ht_layout ht_layout;
+void ht_layout_defaults(struct ht_layout *l);
+/* key = bar_x ... rpm_y (a signed number, clamped to +-HT_LAYOUT_RANGE) or gear_size / rpm_size (percent, clamped to
+ * HT_SIZE_MIN..HT_SIZE_MAX). Returns 0, or -1 for an unknown key or no number. */
+int ht_layout_set(struct ht_layout *l, const char *key, const char *value);
+/* Parse a whole layout.conf text (key=value lines, # comments) over the defaults. */
+void ht_layout_parse(struct ht_layout *l, const char *text);
+/* The file text for l: one key=value line each. Returns the length. */
+int ht_layout_format(const struct ht_layout *l, char *out, int capacity);
 
 /* Apply one key=value pair (max_rpm, redline, shift, gears = comma list, tolerance in percent).
  * Returns 0, or -1 for an unknown key or a bad value (the config stays as it was). */
@@ -65,8 +94,27 @@ struct ht_bar ht_bar_for(const struct ht_config *c, int rpm);
 /* Batches: one line of space-separated hudsend messages (INST:FKT:HEX), no newline. Return the length, or -1
  * when it does not fit. */
 int ht_batch_bar(const struct ht_bar *bar, char *out, int capacity);
-int ht_batch_gear(int gear, char *out, int capacity);          /* gear 0 = empty plane */
+/* the gear glyph (gear 0 = none) and the rpm in thousands ("1.5"; "" or 0 = none) in the HUD's twin plane */
+int ht_batch_gear(int gear, const char *rpm, char *out, int capacity);
 int ht_batch_show(char *out, int capacity);                     /* nav area and both planes on, texts off */
-int ht_batch_hide(char *out, int capacity);                     /* everything off, planes emptied */
+int ht_batch_hide(char *out, int capacity);
+/* 6WA: the gear digit (or nothing) in the nav distance text, rpm rounded to 100 in the unit text */
+/* 6WA: the selector as a gear value for ht_text_for (1..9 stay digits). CDS driving.gear on the car (2026-12-10):
+   3 P, 2 R, 1 N, 4 D without a gear, 5..12 D1..D8 (S and manual give the same 5..12: no S sign here). */
+#define HT_GEAR_P 20
+#define HT_GEAR_R 21
+#define HT_GEAR_N 22
+#define HT_GEAR_D 23
+int ht_cds_selector(int code);      /* the value above (D1..D8 too), or 0 = not known */
+void ht_text_for(const struct ht_config *c, int rpm, int gear, char distance[12], char unit[8]);
+int ht_batch_text(const char *distance, const char *unit, int first, char *out, int capacity);
+int ht_batch_text_hide(char *out, int capacity);
+#define HT_SEGMENTS 10                /* 6WA bar blocks */
+int ht_segments_for(const struct ht_config *c, int rpm);
+int ht_batch_segments(const struct ht_config *c, int lit, int shift, char *out, int capacity);                     /* everything off, planes emptied */
+int ht_batch_segments_add(const struct ht_config *c, int from, int lit, int shift, char *out, int capacity);
 
+#ifdef __cplusplus
+}
+#endif
 #endif
