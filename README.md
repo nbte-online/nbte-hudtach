@@ -1,5 +1,9 @@
 # HudTach — rpm bar and gear on the head-up display ("HUD Tachometer")
 
+![The HUD Tachometer screen](main-screen.png)
+![The sample frame on the head-up display: gear 3, 5.7 thousand rpm, the comb](hud-frame.png)
+![Position on the HUD](screenshot.png)
+
 Status: **0.2.0, works in the emulator** (a real head-unit image). Not yet run on a car.
 
 Українською: [README.uk.md](README.uk.md).

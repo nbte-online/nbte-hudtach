@@ -1,5 +1,9 @@
 # HudTach — шкала обертів і передача на проєкції («HUD Tachometer»)
 
+![Екран HUD Tachometer](main-screen.png)
+![Зразковий кадр на HUD: передача 3, 5.7 тис. обертів, шкала](hud-frame.png)
+![Положення на HUD](screenshot.png)
+
 Статус: **0.2.0, працює в емуляторі** (справжній образ голови). На авто ще не запускався.
 
 English version: [README.md](README.md).
