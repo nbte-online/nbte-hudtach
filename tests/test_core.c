@@ -101,6 +101,16 @@ static void test_cds(void)
     assert(!ht_cds_parse("", &d) && !ht_cds_parse("x", &d));
     assert(ht_cds_gear(5) == 1 && ht_cds_gear(12) == 8);
     assert(!ht_cds_gear(4) && !ht_cds_gear(1) && !ht_cds_gear(3) && !ht_cds_gear(15) && !ht_cds_gear(-1));
+    assert(ht_cds_selector(7) == 3 && ht_cds_selector(4) == HT_GEAR_D && ht_cds_selector(1) == HT_GEAR_N);
+    {
+        struct ht_gear_hold h = { 0, 0, 0 };
+        assert(ht_gear_steady(&h, 3, 5) == 3);
+        assert(ht_gear_steady(&h, HT_GEAR_N, 5) == 3);                   /* a short N between gears */
+        assert(ht_gear_steady(&h, 4, 5) == 4);                           /* digits at once */
+        for (int i = 0; i < 4; i++)
+            assert(ht_gear_steady(&h, HT_GEAR_D, 5) == 4);
+        assert(ht_gear_steady(&h, HT_GEAR_D, 5) == HT_GEAR_D);           /* held long enough */
+    }
 }
 
 static void test_layout(void)
@@ -173,6 +183,32 @@ static void test_layout(void)
     ht_text_mode = 0;
     ht_instance = 2;
     ht_layout_defaults(&ht_layout);
+    ht_layout_parse(&l, "strip=1\n");
+    assert(l.strip == 1);
+    ht_layout_parse(&l, "strip=7\n");
+    assert(l.strip == 1);
+}
+
+static void test_double_buffer(void)
+{
+    struct ht_config c;
+    char line[3 * HT_BATCH_BYTES];
+    ht_config_defaults(&c);
+    ht_layout_defaults(&ht_layout);
+    /* into the twin (buffer 1): its items removed, drawn, shown, then the plane hidden; the plane is not touched */
+    assert(ht_batch_frame(&c, 1, 0, 4, 0, "3", "2.5", line, sizeof line) > 0);
+    assert(!strncmp(line, "2:220:001f ", 11));
+    assert(!strstr(line, "2:220:0020") && !strstr(line, "2:21d:0020"));
+    assert(strstr(line, "2:204:001f01 2:204:002000"));
+    assert(ht_batch_frame(&c, 0, 1, 4, 0, "", "", line, sizeof line) > 0);
+    assert(strstr(line, "2:220:0020") && !strstr(line, "2:220:001f") && strstr(line, "2:204:001701"));
+    /* the strip: yield empties both, then only adds teeth while the rpm climbs */
+    assert(ht_batch_strip(&c, 1, -1, 3, 0, line, sizeof line) > 0);
+    assert(!strncmp(line, "2:220:0020 ", 11) && strstr(line, "2:220:001f"));
+    assert(ht_batch_strip(&c, 0, 3, 5, 0, line, sizeof line) > 0);
+    assert(!strstr(line, "2:220:") && count_messages(line) == 1 + 2);      /* colour + two teeth */
+    assert(ht_batch_strip(&c, 0, 5, 2, 0, line, sizeof line) > 0 && strstr(line, "2:220:001f"));   /* down: redrawn */
+    assert(ht_batch_strip_clear(line, sizeof line) > 0 && !strcmp(line, "2:220:001f"));
 }
 
 int main(void)
@@ -182,6 +218,7 @@ int main(void)
     test_config();
     test_gear();
     test_frames();
+    test_double_buffer();
     puts("all hudtach core tests passed");
     return 0;
 }

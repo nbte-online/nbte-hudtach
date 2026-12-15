@@ -1,0 +1,14 @@
+{
+  "name": "HudTach",
+  "version": "0.2.2",
+  "sha256": "07ca25848fb954229bd58dae27b97969a603740690437a65aa3b56713ac36a74",
+  "bytes": 70909,
+  "files": 7,
+  "released": "2026-12-10",
+  "notes": [
+    "Transmission type 4 fallback for MINI clusters (shared hudsend)"
+  ],
+  "requires": [
+    "apps-menu"
+  ]
+}

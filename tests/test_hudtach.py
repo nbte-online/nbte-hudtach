@@ -116,11 +116,87 @@ class Daemon(unittest.TestCase):
         lines, screen = self.run_daemon(["3000 50 7", "3000 50 7"], "style=comb\n")
         self.assertEqual(len(lines), 2)                                              # the frame, then hide
         handles = {int.from_bytes(d[:2], "big") for _, f, d in words(lines[0]) if f == hudterm.IMAGE_ADD_POLYGON}
-        self.assertEqual(handles, {0x20, 0x1F})                                      # HUD handles, not the 6WA's
+        self.assertEqual(handles, {0x1F})                                            # the whole frame in one picture
         self.assertTrue(all(i == 2 for i, _, _ in words(lines[0])))
-        comb = polygons(lines[0], 0x20)
+        comb = polygons(lines[0], 0x1F)
         self.assertEqual(min(r[0] for r in comb), 10)                                # the comb from x 10
         self.assertIn("6WA texts", screen)                                          # the 6WA picture code
+
+    def visibility(self, line):
+        return [(int.from_bytes(d[:2], "big"), d[2]) for _, f, d in words(line) if f == hudterm.SET_VISIBILITY]
+
+    def test_hud_frames_swap_pictures_without_erasing_the_shown_one(self):
+        # each frame goes into the hidden picture, which is shown before the other is hidden; nothing is ever
+        # removed from the picture on the HUD
+        samples = ["1500 50 6", "1500 50 6", "3000 50 6", "3000 50 6", "2000 50 6", "2000 50 6"]
+        lines, _ = self.run_daemon(samples, "style=comb\n")
+        frames = [l for l in lines if any(f == hudterm.IMAGE_ADD_POLYGON for _, f, _ in words(l))]
+        self.assertGreaterEqual(len(frames), 3)
+        shown = None
+        for line in frames:
+            removed = [int.from_bytes(d[:2], "big") for _, f, d in words(line) if f == hudterm.REMOVE_ALL_ITEMS]
+            drawn = {int.from_bytes(d[:2], "big") for _, f, d in words(line) if f == hudterm.IMAGE_ADD_POLYGON}
+            self.assertEqual(len(drawn), 1)
+            new = drawn.pop()
+            self.assertNotEqual(new, shown)                                          # never the shown picture
+            self.assertEqual(removed, [new])
+            vis = [v for v in self.visibility(line) if v[0] in (0x1F, 0x20)]
+            self.assertEqual(vis[-2:], [(new, 1), (0x20 if new == 0x1F else 0x1F, 0)])   # on first, then off
+            shown = new
+
+    def test_digits_have_their_size_without_a_layout_file(self):
+        # a fresh install has no layout.conf: the digits at 100 %, not squashed to dots
+        lines, _ = self.run_daemon(["3000 50 7", "3000 50 7"], "style=comb\nlayout=/nonexistent/layout.conf\n")
+        gear = gear_rects(lines[0])
+        self.assertTrue(gear)
+        self.assertGreaterEqual(max(r[3] for r in gear) - min(r[1] for r in gear), 15)
+
+    def test_strip_layout_draws_the_bar_alone(self):
+        work = tempfile.mkdtemp(dir=BIN["dir"])
+        layout = os.path.join(work, "layout.conf")
+        with open(layout, "w") as f:
+            f.write("strip=1\n")
+        lines, _ = self.run_daemon(["3000 50 7", "3000 50 7"], "style=comb\nlayout=%s\n" % layout)
+        comb = polygons(lines[0], 0x1F)
+        self.assertLessEqual(len(comb), 2)                                           # white + red comb, no digits
+        self.assertTrue(all(r[1] >= 40 for r in comb))                               # nothing above the comb
+        self.assertEqual(min(r[0] for r in comb), 10)
+
+    def test_nav_hint_keeps_a_strip_at_the_top(self):
+        # PlayNav's claim "share": our frame goes, a thin comb stays along the top of the twin picture; the plane
+        # (the hint's arrow) is emptied once and never drawn on; "yielded" tells PlayNav how many rows we keep
+        nav = tempfile.mkdtemp(dir=BIN["dir"])
+        with open(os.path.join(nav, "hud"), "w") as f:
+            f.write("share\n")
+        lines, _ = self.run_daemon(["3000 50 7", "3000 50 7", "5000 50 7", "5000 50 7", "5000 50 7"],
+                                   "style=comb\nnav=%s\n" % nav)
+        self.assertTrue(lines)
+        first = words(lines[0])
+        self.assertEqual((first[0][1], int.from_bytes(first[0][2][:2], "big")), (hudterm.REMOVE_ALL_ITEMS, 0x20))
+        for line in lines:
+            self.assertEqual(polygons(line, 0x20), [])                               # the arrow's plane: never ours
+            for r in polygons(line, 0x1F):
+                self.assertLessEqual(r[3], 9)                                        # the top 10 rows only
+        self.assertGreater(len(lines), 1)                                            # 3000 -> 5000: teeth added
+        self.assertNotIn(hudterm.REMOVE_ALL_ITEMS, [f for _, f, _ in words(lines[1])])
+
+    def test_nav_hint_without_share_hands_the_hud_over(self):
+        nav = tempfile.mkdtemp(dir=BIN["dir"])
+        with open(os.path.join(nav, "hud"), "w") as f:
+            f.write("")
+        lines, _ = self.run_daemon(["3000 50 7"] * 4, "style=comb\nnav=%s\n" % nav)
+        self.assertEqual(lines, [])                                                  # nothing shown, nothing drawn
+
+    def test_stale_nav_claim_is_ignored(self):
+        nav = tempfile.mkdtemp(dir=BIN["dir"])
+        with open(os.path.join(nav, "hud"), "w") as f:
+            f.write("share\n")
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        with open(os.path.join(nav, "playnav.pid"), "w") as f:
+            f.write("%d\n" % dead.pid)                                             # PlayNav gone, the claim left
+        lines, _ = self.run_daemon(["3000 50 7", "3000 50 7"], "style=comb\nnav=%s\n" % nav)
+        self.assertGreater(len(polygons(lines[0], 0x1F)), 3)                         # the full frame
 
     def test_show_sport_hides_it_outside_sport(self):
         drive = os.path.join(tempfile.mkdtemp(dir=BIN["dir"]), "drive")
@@ -158,10 +234,12 @@ class Daemon(unittest.TestCase):
         self.assertEqual(len(gear_rects(lines[1])), 1)                            # 1st: one bar
 
     def test_gearbox_gear_wins_over_the_estimate(self):
-        # CDS driving.gear 7 = D3 at once (no confirmation), although 1488/40 is 2nd by the ratios; 1 = N: no digit
-        lines, _ = self.run_daemon(["1488 40 7", "1488 40 1"])
+        # CDS driving.gear 7 = D3 at once (no confirmation), although 1488/40 is 2nd by the ratios; 1 = N: no digit,
+        # but only once it lasted (a short N between two gears does not blink)
+        lines, _ = self.run_daemon(["1488 40 7", "1490 40 1", "1492 40 7"] + ["1494 40 1"] * 6)
         self.assertEqual(len(gear_rects(lines[0])), 5)                            # 3: five segments
-        self.assertEqual(gear_rects(lines[1]), [])
+        self.assertEqual(len(lines), 3)                                           # the short N: no redraw
+        self.assertEqual(gear_rects(lines[1]), [])                                # N held: no digit
 
     def test_car_data_file_from_the_plugin(self):
         work = tempfile.mkdtemp(dir=BIN["dir"])

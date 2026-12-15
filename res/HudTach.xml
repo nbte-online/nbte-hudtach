@@ -9,7 +9,7 @@
       <raAction id="41" />
       <hmiAction id="13" target="310" />
       <hmiAction id="14" target="320" />
-      <!-- sliders 321..326: press 101,103,..111, turn 102,104,..112; Reset 113; sizes 331/332: 115/116, 117/118 -->
+      <!-- sliders 321..326: press 101,103,..111, turn 102,104,..112; Reset 113; Look 119 (button 333, label 133); sizes 331/332: 115/116, 117/118 -->
       <raAction id="101" />
       <raAction id="102" />
       <raAction id="103" />
@@ -27,6 +27,7 @@
       <raAction id="116" />
       <raAction id="117" />
       <raAction id="118" />
+      <raAction id="119" />
     </actions>
     <models>
       <raDataModel id="71" />
@@ -40,6 +41,7 @@
       <raGaugeModel id="125" increment="2" max="80" min="0" value="40" />
       <raGaugeModel id="126" increment="2" max="80" min="0" value="40" />
       <raDataModel id="127" />
+      <raDataModel id="133" />
       <raGaugeModel id="131" increment="1" max="30" min="0" value="10" />
       <raGaugeModel id="132" increment="1" max="30" min="0" value="10" />
     </models>
@@ -79,6 +81,7 @@
           <gauge id="326" action="111" changeAction="112" model="126" text="Rpm up/down" />
           <gauge id="331" action="115" changeAction="116" model="131" text="Gear size" />
           <gauge id="332" action="117" changeAction="118" model="132" text="Rpm size" />
+          <button id="333" action="119" model="133" text="Look: full / bar only" />
           <button id="329" action="113" text="Back to the default place" />
         </components>
       </hmiState>

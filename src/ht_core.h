@@ -44,13 +44,14 @@ struct ht_layout {
     int gear_x, gear_y;              /* the gear */
     int rpm_x, rpm_y;                /* the rpm digits */
     int gear_size, rpm_size;         /* percent of the designed size, HT_SIZE_MIN..HT_SIZE_MAX (100 = as designed) */
+    int strip;                       /* 1: the bar alone, no gear and no rpm digits (key strip=0|1) */
 };
 #define HT_SIZE_MIN 50
 #define HT_SIZE_MAX 200
 extern struct ht_layout ht_layout;
 void ht_layout_defaults(struct ht_layout *l);
-/* key = bar_x ... rpm_y (a signed number, clamped to +-HT_LAYOUT_RANGE) or gear_size / rpm_size (percent, clamped to
- * HT_SIZE_MIN..HT_SIZE_MAX). Returns 0, or -1 for an unknown key or no number. */
+/* key = bar_x ... rpm_y (a signed number, clamped to +-HT_LAYOUT_RANGE), gear_size / rpm_size (percent, clamped to
+ * HT_SIZE_MIN..HT_SIZE_MAX) or strip (0 / 1). Returns 0, or -1 for an unknown key or no number. */
 int ht_layout_set(struct ht_layout *l, const char *key, const char *value);
 /* Parse a whole layout.conf text (key=value lines, # comments) over the defaults. */
 void ht_layout_parse(struct ht_layout *l, const char *text);
@@ -99,13 +100,21 @@ int ht_batch_gear(int gear, const char *rpm, char *out, int capacity);
 int ht_batch_show(char *out, int capacity);                     /* nav area and both planes on, texts off */
 int ht_batch_hide(char *out, int capacity);
 /* 6WA: the gear digit (or nothing) in the nav distance text, rpm rounded to 100 in the unit text */
-/* 6WA: the selector as a gear value for ht_text_for (1..9 stay digits). CDS driving.gear on the car (2026-12-10):
-   3 P, 2 R, 1 N, 4 D without a gear, 5..12 D1..D8 (S and manual give the same 5..12: no S sign here). */
+/* The selector as a gear value for ht_text_for (1..9 stay digits). CDS driving.gear on the car (2026-12-10):
+   3 P, 2 R, 1 N, 4 D without a gear, 5..12 the gearbox's gear 1..8 (D, S and manual alike): shown as the digit,
+   as a shift light does; D only while the gearbox gives no gear. */
 #define HT_GEAR_P 20
 #define HT_GEAR_R 21
 #define HT_GEAR_N 22
 #define HT_GEAR_D 23
-int ht_cds_selector(int code);      /* the value above (D1..D8 too), or 0 = not known */
+int ht_cds_selector(int code);      /* the value above, 1..8 for 5..12, or 0 = not known */
+
+/* What the gear shows, steadied: a digit is taken at once, anything else (P R N D, none) only after it was seen
+   `hold` samples in a row - CDS sends a short N or D between two gears, which made the letter blink. */
+struct ht_gear_hold {
+    int shown, candidate, count;
+};
+int ht_gear_steady(struct ht_gear_hold *h, int gear, int hold);
 void ht_text_for(const struct ht_config *c, int rpm, int gear, char distance[12], char unit[8]);
 int ht_batch_text(const char *distance, const char *unit, int first, char *out, int capacity);
 int ht_batch_text_hide(char *out, int capacity);
@@ -113,6 +122,19 @@ int ht_batch_text_hide(char *out, int capacity);
 int ht_segments_for(const struct ht_config *c, int rpm);
 int ht_batch_segments(const struct ht_config *c, int lit, int shift, char *out, int capacity);                     /* everything off, planes emptied */
 int ht_batch_segments_add(const struct ht_config *c, int from, int lit, int shift, char *out, int capacity);
+
+/* 6WB HUD (instance 2), comb look, drawn without a blink: the whole frame (comb, and the gear + rpm digits unless
+   they are 0) goes into the hidden one of the two pictures (buffer 0 = plane 0x20, 1 = twin 0x1F), which is then
+   shown, and only then the other hidden. first = 1: the nav texts emptied and hidden, the area shown. */
+int ht_batch_frame(const struct ht_config *c, int buffer, int first, int lit, int shift, const char *gear,
+                   const char *rpm, char *out, int capacity);
+/* While a nav hint is on the HUD: a thin comb along the top of the twin picture, nothing else of ours; the plane
+   (the hint's arrow) is left alone. HT_STRIP_TOP = the rows it takes, kept free by the hint.
+   yield = 1: the plane and the twin emptied first (our frame goes, the hint comes). from >= 0 and lit >= from with
+   the same shift: only the new teeth are added (nothing erased, no blink). */
+#define HT_STRIP_TOP 10
+int ht_batch_strip(const struct ht_config *c, int yield, int from, int lit, int shift, char *out, int capacity);
+int ht_batch_strip_clear(char *out, int capacity);                /* the strip gone, the hint stays */
 
 #ifdef __cplusplus
 }

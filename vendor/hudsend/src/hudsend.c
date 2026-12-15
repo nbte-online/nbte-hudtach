@@ -53,7 +53,7 @@ static struct {
     struct key_state keys[MAX_KEYS];
     int key_count;
     int batches;                  /* stream mode: batches sent in full */
-} g;
+} g_state;
 
 /* ---- stream mode state ------------------------------------------------------------------------------------
  * Triple buffer between hs_stream_offer (reader thread) and the DSI loop: the writer fills g_batches[g_back],
@@ -141,7 +141,7 @@ static void say(int fd, const char *format, ...)
 
 #define info(...)  say(1, __VA_ARGS__)
 #define warn(...)  say(2, __VA_ARGS__)
-#define trace(...) do { if (g.verbose) say(2, __VA_ARGS__); } while (0)
+#define trace(...) do { if (g_state.verbose) say(2, __VA_ARGS__); } while (0)
 
 static void hex_text(const uint8_t *data, unsigned length, char *out, unsigned out_size)
 {
@@ -219,13 +219,13 @@ static int stream_failed(const void *stream)
     return error != 0;
 }
 
-static void put32(void *s, uint32_t v) { g.dsi->Write(s, &v, 4, 4); }
-static void put16(void *s, uint16_t v) { g.dsi->Write(s, &v, 2, 2); }
-static void put8(void *s, uint8_t v)   { g.dsi->Write(s, &v, 1, 1); }
+static void put32(void *s, uint32_t v) { g_state.dsi->Write(s, &v, 4, 4); }
+static void put16(void *s, uint16_t v) { g_state.dsi->Write(s, &v, 2, 2); }
+static void put8(void *s, uint8_t v)   { g_state.dsi->Write(s, &v, 1, 1); }
 
 static int get(void *s, void *v, int size)
 {
-    g.dsi->Read(s, v, size, size);
+    g_state.dsi->Read(s, v, size, size);
     return !stream_failed(s);
 }
 
@@ -235,11 +235,11 @@ static int send_request(void *stream, uint32_t id, uint32_t session)
     int ok = 0;
     if (stream_failed(stream))
         warn("request 0x%02x: stream write failed", (unsigned)id);
-    else if (g.dsi->ClientSendRequest(g.app, id, session, stream) == -1)
+    else if (g_state.dsi->ClientSendRequest(g_state.app, id, session, stream) == -1)
         warn("request 0x%02x: DSIClientSendRequest failed", (unsigned)id);
     else
         ok = 1;
-    g.dsi->Close(stream);
+    g_state.dsi->Close(stream);
     return ok;
 }
 
@@ -249,27 +249,27 @@ static void finish(void)
 {
     uint32_t stream[HS_STREAM_BYTES / 4] __attribute__((aligned(8)));
     int i;
-    if (g.finished)
+    if (g_state.finished)
         return;
-    g.finished = 1;
-    if (g.client) {
-        g.dsi->Open(stream);
-        put32(stream, g.client);
-        put32(stream, (uint32_t)g.key_count);
-        for (i = 0; i < g.key_count; i++)
-            put16(stream, g.keys[i].key);
-        send_request(stream, g_role.host ? REQ_UNREGISTER_DEVICES : REQ_UNREGISTER_DEV_CTRLS, g.dsi->CreateId());
+    g_state.finished = 1;
+    if (g_state.client) {
+        g_state.dsi->Open(stream);
+        put32(stream, g_state.client);
+        put32(stream, (uint32_t)g_state.key_count);
+        for (i = 0; i < g_state.key_count; i++)
+            put16(stream, g_state.keys[i].key);
+        send_request(stream, g_role.host ? REQ_UNREGISTER_DEVICES : REQ_UNREGISTER_DEV_CTRLS, g_state.dsi->CreateId());
     }
     __atomic_store_n(&g_live, 0, __ATOMIC_SEQ_CST);
     if (g_streaming)
         alarm(0);
-    g.dsi->ClientStop(g.app, 0);
+    g_state.dsi->ClientStop(g_state.app, 0);
 }
 
 static void fail_setup(const char *why)
 {
     warn("%s", why);
-    g.setup_failed = 1;
+    g_state.setup_failed = 1;
     finish();
 }
 
@@ -280,20 +280,20 @@ static void register_keys(void)
 {
     uint32_t stream[HS_STREAM_BYTES / 4] __attribute__((aligned(8)));
     int i;
-    g.dsi->Open(stream);
-    put32(stream, g.client);
-    put32(stream, (uint32_t)g.key_count);
-    for (i = 0; i < g.key_count; i++)
-        put16(stream, g.keys[i].key);
-    if (!send_request(stream, g_role.host ? REQ_REGISTER_DEVICES : REQ_REGISTER_DEV_CTRLS, g.dsi->CreateId())) {
+    g_state.dsi->Open(stream);
+    put32(stream, g_state.client);
+    put32(stream, (uint32_t)g_state.key_count);
+    for (i = 0; i < g_state.key_count; i++)
+        put16(stream, g_state.keys[i].key);
+    if (!send_request(stream, g_role.host ? REQ_REGISTER_DEVICES : REQ_REGISTER_DEV_CTRLS, g_state.dsi->CreateId())) {
         fail_setup("could not register the FBlock keys");
         return;
     }
     if (g_role.host) {
         /* A hosted FBlock is ours at once: no "connect" event follows. */
-        for (i = 0; i < g.key_count; i++) {
-            g.keys[i].up = 1;
-            g.keys[i].device = g_role.target;
+        for (i = 0; i < g_state.key_count; i++) {
+            g_state.keys[i].up = 1;
+            g_state.keys[i].device = g_role.target;
         }
         send_next();
     }
@@ -302,9 +302,9 @@ static void register_keys(void)
 static const struct key_state *key_for(uint8_t instance)
 {
     int i;
-    for (i = 0; i < g.key_count; i++)
-        if (g.keys[i].key == (g_role.fblock << 8 | instance))
-            return &g.keys[i];
+    for (i = 0; i < g_state.key_count; i++)
+        if (g_state.keys[i].key == (g_role.fblock << 8 | instance))
+            return &g_state.keys[i];
     return 0;
 }
 
@@ -313,48 +313,48 @@ static void send_next(void)
     uint32_t stream[HS_STREAM_BYTES / 4] __attribute__((aligned(8)));
     const struct hs_message *m;
     const struct key_state *key;
-    if (g.next == g.count) {
+    if (g_state.next == g_state.count) {
         if (!g_streaming) {
             finish();
             return;
         }
         /* Also reached once the keys are up: that ends the setup timeout, idle waiting has none. */
-        if (g.count)
-            g.batches++;
-        g.count = g.next = 0;
+        if (g_state.count)
+            g_state.batches++;
+        g_state.count = g_state.next = 0;
         alarm(0);
         take_batch();
         return;
     }
-    m = &g.messages[g.next];
+    m = &g_state.messages[g_state.next];
     key = key_for(m->instance);
     if (!key) {
         warn("inst %u: not registered (stream mode: name it in -s)", m->instance);
-        g.next++;
-        g.failed++;
+        g_state.next++;
+        g_state.failed++;
         send_next();
         return;
     }
-    g.dsi->Open(stream);
-    put32(stream, g.client);
+    g_state.dsi->Open(stream);
+    put32(stream, g_state.client);
     put32(stream, g_tx.type);
     put32(stream, VARIANT_TX_CONTROL);
     put32(stream, 0);                              /* eTransmissionTXControl: default */
     put16(stream, key->device);                    /* target node */
-    put16(stream, g.device);                       /* source: our MOST address */
+    put16(stream, g_state.device);                       /* source: our MOST address */
     put8(stream, g_role.fblock);
     put8(stream, m->instance);
     put16(stream, m->function);
     put8(stream, m->operation);
-    put32(stream, g.client & 0xFFFFu);             /* sender handle */
+    put32(stream, g_state.client & 0xFFFFu);             /* sender handle */
     put32(stream, m->length);
     if (m->length)
-        g.dsi->Write(stream, m->data, m->length, 1);
-    g.in_flight = g.next++;
+        g_state.dsi->Write(stream, m->data, m->length, 1);
+    g_state.in_flight = g_state.next++;
     trace("send inst %u fkt %03x op %x len %u -> 0x%04x", m->instance, m->function, m->operation, m->length,
           key->device);
-    if (!send_request(stream, REQ_PROCESS_MESSAGE, g.dsi->CreateId())) {
-        g.failed++;
+    if (!send_request(stream, REQ_PROCESS_MESSAGE, g_state.dsi->CreateId())) {
+        g_state.failed++;
     } else if (!g_role.host && !g_no_wait) {
         if (g_streaming)
             alarm(STREAM_REPLY_SECONDS);
@@ -362,7 +362,7 @@ static void send_next(void)
     }
     /* Not sent, or a hosted FBlock's message: nothing answers it (the MOST server reports no transmission
        record either), so the next one goes out at once. */
-    g.in_flight = -1;
+    g_state.in_flight = -1;
     send_next();
 }
 
@@ -376,8 +376,8 @@ static void on_client(void *stream)
         fail_setup("client event unreadable");
         return;
     }
-    g.client = client;
-    g.device = device;
+    g_state.client = client;
+    g_state.device = device;
     trace("client 0x%08x, our device 0x%04x", (unsigned)client, device);
     register_keys();
 }
@@ -385,8 +385,8 @@ static void on_client(void *stream)
 static int all_keys_up(void)
 {
     int i;
-    for (i = 0; i < g.key_count; i++)
-        if (!g.keys[i].up)
+    for (i = 0; i < g_state.key_count; i++)
+        if (!g_state.keys[i].up)
             return 0;
     return 1;
 }
@@ -401,14 +401,14 @@ static void on_connect(void *stream)
     for (i = 0; i < n && i < 64; i++) {
         if (!get(stream, &device, 2) || !get(stream, &key, 2))
             return;
-        for (k = 0; k < g.key_count; k++)
-            if (g.keys[k].key == key && !g.keys[k].up) {
-                g.keys[k].up = 1;
-                g.keys[k].device = device;
+        for (k = 0; k < g_state.key_count; k++)
+            if (g_state.keys[k].key == key && !g_state.keys[k].up) {
+                g_state.keys[k].up = 1;
+                g_state.keys[k].device = device;
                 trace("FBlock %02x.%02x up on device 0x%04x", key >> 8, key & 0xFF, device);
             }
     }
-    if (!was_ready && all_keys_up() && g.in_flight < 0)
+    if (!was_ready && all_keys_up() && g_state.in_flight < 0)
         send_next();
 }
 
@@ -422,9 +422,9 @@ static void on_disconnect(void *stream)
     for (i = 0; i < n && i < 64; i++) {
         if (!get(stream, &key, 2))
             return;
-        for (k = 0; k < g.key_count; k++)
-            if (g.keys[k].key == key && g.keys[k].up) {
-                g.keys[k].up = 0;
+        for (k = 0; k < g_state.key_count; k++)
+            if (g_state.keys[k].key == key && g_state.keys[k].up) {
+                g_state.keys[k].up = 0;
                 warn("FBlock %02x.%02x went away", key >> 8, key & 0xFF);
             }
     }
@@ -445,16 +445,16 @@ static void on_message(void *stream)
         !get(stream, &handle, 4) || !get(stream, &length, 4) || length > sizeof data)
         return;
     if (length) {
-        g.dsi->Read(stream, data, (int)length, 1);
+        g_state.dsi->Read(stream, data, (int)length, 1);
         if (stream_failed(stream))
             return;
     }
     hex_text(data, length < 48 ? length : 48, hex, sizeof hex);
     trace("event kind %u status 0x%x %04x->%04x %02x.%02x fkt %03x op %x %s", (unsigned)kind, (unsigned)status,
           source, target, fblock, instance, function, operation, hex);
-    if (g.in_flight < 0 || fblock != g_role.fblock)
+    if (g_state.in_flight < 0 || fblock != g_role.fblock)
         return;
-    m = &g.messages[g.in_flight];
+    m = &g_state.messages[g_state.in_flight];
     if (instance != m->instance || function != m->function)
         return;
     if (kind == KIND_RECEIVED && status)
@@ -473,18 +473,18 @@ static void on_message(void *stream)
             info("inst %u fkt %03x: refused with code 41 on transmission type %u: type %u from now on", instance,
                  function, (unsigned)g_tx.type, (unsigned)TRANSMISSION_ALT);
             g_tx.type = TRANSMISSION_ALT;
-            g.next = g.in_flight;
-            g.in_flight = -1;
+            g_state.next = g_state.in_flight;
+            g_state.in_flight = -1;
             send_next();
             return;
         }
         info("inst %u fkt %03x: %s %s", instance, function, operation == OP_ERROR ? "Error" : "ErrorAck", hex);
-        g.failed++;
+        g_state.failed++;
     } else {
         trace("inst %u fkt %03x: op %x %s (waiting)", instance, function, operation, hex);
         return;
     }
-    g.in_flight = -1;
+    g_state.in_flight = -1;
     send_next();
 }
 
@@ -493,23 +493,23 @@ static void on_message(void *stream)
 static void on_connected(void *app)
 {
     uint32_t stream[HS_STREAM_BYTES / 4] __attribute__((aligned(8)));
-    uint32_t session = g.dsi->CreateId();
+    uint32_t session = g_state.dsi->CreateId();
     unsigned i;
     (void)app;
     trace("connected to DSYSMOSTServer");
-    if (g.dsi->ClientSendRegister(g.app, g_event_ids, (int)(sizeof g_event_ids / sizeof g_event_ids[0]),
+    if (g_state.dsi->ClientSendRegister(g_state.app, g_event_ids, (int)(sizeof g_event_ids / sizeof g_event_ids[0]),
                                   session) < 0) {
         fail_setup("DSIClientSendRegister failed");
         return;
     }
-    g.dsi->Open(stream);
-    g.dsi->WriteString2(stream, &g.client_name);
+    g_state.dsi->Open(stream);
+    g_state.dsi->WriteString2(stream, &g_state.client_name);
     if (!send_request(stream, REQ_CLIENT_NAME, session)) {
         fail_setup("could not register the MOST client");
         return;
     }
     for (i = 0; i < sizeof g_notifications / sizeof g_notifications[0]; i++)
-        if (g.dsi->ClientSetNotification(g.app, g_notifications[i]) < 0)
+        if (g_state.dsi->ClientSetNotification(g_state.app, g_notifications[i]) < 0)
             warn("DSIClientSetNotification(0x%08x) failed", (unsigned)g_notifications[i]);
     /* DSIClientRun made the receive channel before calling us: from now on hs_stream_offer can wake the loop. */
     if (g_streaming)
@@ -519,7 +519,7 @@ static void on_connected(void *app)
 static void on_disconnected(void *app)
 {
     (void)app;
-    if (!g.finished)
+    if (!g_state.finished)
         fail_setup("DSYSMOSTServer disconnected");
 }
 
@@ -531,7 +531,7 @@ static void on_response(void *app, void *stream, const void *event)
     memcpy(&id, (const char *)event + HS_EVENT_ID, 4);
     if (type == 0x201 || type == 0x204 || type == 0x205) {
         warn("%s 0x%08x", type == 0x201 ? "invalid response" : "request rejected", (unsigned)id);
-        if (!g.client)
+        if (!g_state.client)
             fail_setup("the MOST server refused this client");
         return;
     }
@@ -552,7 +552,8 @@ static void on_exit_loop(void *app) { (void)app; }
 static void take_batch(void)
 {
     struct batch *b;
-    if (g.finished || g.in_flight >= 0 || g.next < g.count || !g.key_count || !all_keys_up())
+    if (g_state.finished || g_state.in_flight >= 0 || g_state.next < g_state.count || !g_state.key_count
+        || !all_keys_up())
         return;
     if (!(__atomic_load_n(&g_middle, __ATOMIC_ACQUIRE) & FRESH)) {
         if (__atomic_load_n(&g_stop, __ATOMIC_ACQUIRE))
@@ -561,10 +562,10 @@ static void take_batch(void)
     }
     g_front = __atomic_exchange_n(&g_middle, g_front, __ATOMIC_ACQ_REL) & 3;
     b = &g_batches[g_front];
-    g.messages = b->messages;
-    g.count = b->count;
-    g.next = 0;
-    trace("batch of %d", g.count);
+    g_state.messages = b->messages;
+    g_state.count = b->count;
+    g_state.next = 0;
+    trace("batch of %d", g_state.count);
     send_next();
 }
 
@@ -604,8 +605,8 @@ int hs_stream_offer(const char *line)
     }
     if (__atomic_load_n(&g_live, __ATOMIC_SEQ_CST)) {
         int channel;
-        memcpy(&channel, (const char *)g.app + HS_APP_CHANNEL, sizeof channel);
-        if (g.dsi->PostInternalEvent(channel, 0, 1, 0, 0) == -1)
+        memcpy(&channel, (const char *)g_state.app + HS_APP_CHANNEL, sizeof channel);
+        if (g_state.dsi->PostInternalEvent(channel, 0, 1, 0, 0) == -1)
             warn("could not wake the MOST loop");
     }
     return 0;
@@ -619,45 +620,45 @@ static int collect_keys(const struct hs_message *messages, int count)
     for (i = 0; i < count; i++) {
         uint16_t key = (uint16_t)(g_role.fblock << 8 | messages[i].instance);
         int k, known = 0;
-        for (k = 0; k < g.key_count; k++)
-            known |= g.keys[k].key == key;
+        for (k = 0; k < g_state.key_count; k++)
+            known |= g_state.keys[k].key == key;
         if (known)
             continue;
-        if (g.key_count == MAX_KEYS)
+        if (g_state.key_count == MAX_KEYS)
             return -1;
-        g.keys[g.key_count++].key = key;
+        g_state.keys[g_state.key_count++].key = key;
     }
     return 0;
 }
 
 static void reset(const struct hs_dsi *dsi, const char *client_name, int verbose)
 {
-    memset(&g, 0, sizeof g);
+    memset(&g_state, 0, sizeof g_state);
     memset(g_app_memory, 0, sizeof g_app_memory);
-    g.dsi = dsi;
-    g.app = g_app_memory;
-    g.in_flight = -1;
-    g.client_name = client_name;
-    g.verbose = verbose;
+    g_state.dsi = dsi;
+    g_state.app = g_app_memory;
+    g_state.in_flight = -1;
+    g_state.client_name = client_name;
+    g_state.verbose = verbose;
 }
 
 static int run_client(const struct hs_dsi *dsi)
 {
     int rc;
     dsi->Init();
-    rc = dsi->ClientInit(g.app, "DSYSMOSTServer", "MOSTSubSystem", 4, 5);
+    rc = dsi->ClientInit(g_state.app, "DSYSMOSTServer", "MOSTSubSystem", 4, 5);
     if (rc != 0) {
         warn("DSIClientInit failed: %d", rc);
         return HS_SETUP_FAILED;
     }
-    dsi->SetCallback(g.app, HS_APP_ON_CONNECTED, (void *)on_connected);
-    dsi->SetCallback(g.app, HS_APP_ON_DISCONNECTED, (void *)on_disconnected);
-    dsi->SetCallback(g.app, HS_APP_ON_RESPONSE, (void *)on_response);
-    dsi->SetCallback(g.app, HS_APP_ON_EXIT_LOOP, (void *)on_exit_loop);
+    dsi->SetCallback(g_state.app, HS_APP_ON_CONNECTED, (void *)on_connected);
+    dsi->SetCallback(g_state.app, HS_APP_ON_DISCONNECTED, (void *)on_disconnected);
+    dsi->SetCallback(g_state.app, HS_APP_ON_RESPONSE, (void *)on_response);
+    dsi->SetCallback(g_state.app, HS_APP_ON_EXIT_LOOP, (void *)on_exit_loop);
     if (g_streaming)
-        dsi->SetCallback(g.app, HS_APP_ON_INTERNAL, (void *)on_internal);
-    dsi->ClientRun(g.app);
-    dsi->ClientFree(g.app);
+        dsi->SetCallback(g_state.app, HS_APP_ON_INTERNAL, (void *)on_internal);
+    dsi->ClientRun(g_state.app);
+    dsi->ClientFree(g_state.app);
     return 0;
 }
 
@@ -666,20 +667,20 @@ int hs_run(const struct hs_dsi *dsi, const struct hs_message *messages, int coun
 {
     g_streaming = 0;
     reset(dsi, client_name, verbose);
-    g.messages = messages;
-    g.count = count;
+    g_state.messages = messages;
+    g_state.count = count;
     if (count <= 0 || count > HS_MAX_MESSAGES || collect_keys(messages, count) != 0)
         return HS_SETUP_FAILED;
     if (run_client(dsi) != 0)
         return HS_SETUP_FAILED;
 
-    if (g.setup_failed || g.next < g.count || g.in_flight >= 0)
+    if (g_state.setup_failed || g_state.next < g_state.count || g_state.in_flight >= 0)
         return HS_SETUP_FAILED;
     if (g_role.host)
-        info("%d/%d handed to the MOST server", g.count - g.failed, g.count);
+        info("%d/%d handed to the MOST server", g_state.count - g_state.failed, g_state.count);
     else
-        info("%d/%d answered with ResultAck", g.count - g.failed, g.count);
-    return g.failed ? HS_SOME_FAILED : HS_OK;
+        info("%d/%d answered with ResultAck", g_state.count - g_state.failed, g_state.count);
+    return g_state.failed ? HS_SOME_FAILED : HS_OK;
 }
 
 int hs_stream_run(const struct hs_dsi *dsi, const uint8_t *instances, int count, const char *client_name,
@@ -690,23 +691,24 @@ int hs_stream_run(const struct hs_dsi *dsi, const uint8_t *instances, int count,
     if (count <= 0 || count > MAX_KEYS)
         return HS_SETUP_FAILED;
     g_streaming = 1;
-    /* Not reset(): hs_stream_offer may already have run on the reader thread and must find g.dsi and g.app. */
-    g.messages = 0;
-    g.count = g.next = 0;
-    g.in_flight = -1;
-    g.failed = g.setup_failed = g.finished = g.batches = 0;
-    g.client = 0;
-    g.key_count = 0;
-    g.client_name = client_name;
-    g.verbose = verbose;
+    /* Not reset(): hs_stream_offer may already have run on the reader thread and must find g_state.dsi and
+     * g_state.app. */
+    g_state.messages = 0;
+    g_state.count = g_state.next = 0;
+    g_state.in_flight = -1;
+    g_state.failed = g_state.setup_failed = g_state.finished = g_state.batches = 0;
+    g_state.client = 0;
+    g_state.key_count = 0;
+    g_state.client_name = client_name;
+    g_state.verbose = verbose;
     for (i = 0; i < count; i++)
         keys_only[i].instance = instances[i];
     if (collect_keys(keys_only, count) != 0 || run_client(dsi) != 0)
         return HS_SETUP_FAILED;
-    if (g.setup_failed)
+    if (g_state.setup_failed)
         return HS_SETUP_FAILED;
-    info("stream: %d batches sent, %d messages failed", g.batches, g.failed);
-    return g.failed ? HS_SOME_FAILED : HS_OK;
+    info("stream: %d batches sent, %d messages failed", g_state.batches, g_state.failed);
+    return g_state.failed ? HS_SOME_FAILED : HS_OK;
 }
 
 void hs_stream_prepare(const struct hs_dsi *dsi)

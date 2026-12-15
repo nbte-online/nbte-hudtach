@@ -12,7 +12,7 @@
 //   hmiState 310  explanation (static labels)
 //   hmiState 320  Position on the HUD (hmiAction 14 from 300): note (raDataModel 127), six sliders 321..326 (gauge,
 //                 raGaugeModel 121..126, 0..80 step 2, 40 = the default place; press 101,103..111, turn 102,104..112)
-//                 for bar / gear / rpm x and y, Back to the default place (raAction 113). Every turn writes
+//                 for bar / gear / rpm x and y, Back to the default place (raAction 113), Look full / bar only (raAction 119). Every turn writes
 //                 /var/opt/hudtach/layout.conf (outside the plugin folder: an update keeps it) and the state file
 //                 "preview" (unix time + 60 s): the daemon draws a sample frame while it is in the future and reads the
 //                 layout again within ~1 s, so the owner sees the HUD move while turning.
@@ -28,7 +28,7 @@
 #include "nbte_drive_cds.hpp"
 #include "ht_core.h"
 
-#define HT_APP_VERSION "0.5.0"
+#define HT_APP_VERSION "0.6.0"
 
 namespace {
 
@@ -46,6 +46,7 @@ const SliderIds kSliders[] = {
     {131, 331, 115, 1, 30}, {132, 332, 117, 1, 30}};
 const unsigned kSliderCount = sizeof kSliders / sizeof kSliders[0], kMoveSliders = 6;
 const unsigned kActReset = 113, kNoteModel = 127;
+const unsigned kActLook = 119, kLookModel = 133;   // "Look: full" / "Look: bar only" (layout.conf strip=)
 const int kSliderMid = 40;                        // raGaugeModel 0..80: 40 = no offset
 const long kPreviewS = 60;                        // the sample frame stays this long after the last turn
 const char* const kLayoutDir = "/var/opt/hudtach";
@@ -365,12 +366,18 @@ void showNote(bmw::PluginApp* app, bool saved) {
     app->updateModel(kNoteModel, note);
 }
 
+void showLook(bmw::PluginApp* app) {
+    app->updateModel(kLookModel, g_layout.strip ? "Look: bar only" : "Look: full (bar, gear, rpm)");
+}
+
 void showSliders(bmw::PluginApp* app) {
-    // All of them always: the rpm digits are drawn on the 6WA (mirrored onto the HUD), and the display is known only
-    // after the daemon found it; a slider that hides itself looks like a missing setting.
+    showLook(app);
+    // "Bar only" (strip=1) draws just the bar: only its two sliders stay, gear/rpm place and size are hidden.
+    // "Full" shows all of them, whatever the display: the rpm digits may be drawn on the 6WA (mirrored onto the
+    // HUD), and the display is known only after the daemon found it.
     for (unsigned i = 0; i < kSliderCount; i++) {
         app->updateModel(kSliders[i].model, sliderOf(i, *layoutField(&g_layout, i)));
-        setVisible(app, kSliders[i].component, true);
+        setVisible(app, kSliders[i].component, i < 2 || !g_layout.strip);
     }
 }
 
@@ -410,6 +417,18 @@ bool onReset(void*, const bmw::Parcel&) {
     bool saved = saveLayout();
     alog("layout: back to the default place");
     showSliders(g_live);
+    showNote(g_live, saved);
+    setPreview((long)time(0) + kPreviewS);
+    return true;
+}
+
+// The bar alone (no gear, no rpm digits) or the whole frame; kept in layout.conf, so it survives updates.
+bool onLook(void*, const bmw::Parcel&) {
+    if (!g_live) return true;
+    g_layout.strip = !g_layout.strip;
+    bool saved = saveLayout();
+    alog(g_layout.strip ? "look: bar only" : "look: full");
+    showSliders(g_live);                        // the label and which sliders the new look has
     showNote(g_live, saved);
     setPreview((long)time(0) + kPreviewS);
     return true;
@@ -462,6 +481,7 @@ void addAction(bmw::PluginApp* self, unsigned id, bool (*stub)(void*, const bmw:
 bool appOnInit(bmw::PluginApp* self) {
     g_live = self;
     addAction(self, kActToggle, &onToggle);
+    addAction(self, kActLook, &onLook);
     bmw::ActionDelegate f;
     f.object = self;
     f.stub = &onMainFocus;

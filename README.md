@@ -12,6 +12,11 @@ Status: **0.2.0, works in the emulator** (a real head-unit image). Not yet run o
 - Above the comb: the gear (P R N D or 1..8) and the rpm in thousands ("5.7"), seven-segment digits. Their sizes
   (50..200 %) and the position of the comb, the gear and the rpm are set on the HudTach screen (sliders) and kept in
   `/var/opt/hudtach/layout.conf`, which survives updates. While the screen is open a sample frame is shown.
+- "Look: bar only" on the position screen: the comb alone, no gear and no rpm digits (`strip=1` in `layout.conf`).
+- No blink on the 6WB HUD (0.6.0): each frame is drawn whole into the hidden one of the two HUD pictures, which is
+  then shown before the other is hidden; at most ~4 frames a second, the rpm digits change at most twice a second.
+  The gear: a number shows at once, P R N D (or no gear) only after ~0.6 s, so a short N between gears does not blink.
+  D, S and manual all show the gearbox's gear 1..8.
 - `style=bar` in `hudtach.conf` brings back the older 6WB look: a solid bar with an orange band and a large gear.
 - Speed is drawn by the HUD itself, as always.
 - Engine idle for 3 s — everything hides. Nothing is shown until the first revolution.
@@ -35,8 +40,12 @@ head-unit CDS (Car Data Service) --plugin subscribes--> /dev/shmem/hudtach/cds "
 - `hudtach-qnx` — a daemon, 120 ms tick, sends only what changed. The plugin starts it as the HMI loads.
 - `libHudTach.so` (file `HudTach`) — the screen, opened from My Vehicle > Apps: two status lines, "Tachometer on / off", "How it
   works".
-- Navigation has priority: while `/dev/shmem/playnav/hud` exists (PlayNav is showing a hint), the tachometer sends
-  nothing and redraws everything after the hint.
+- Navigation has priority: while `/dev/shmem/playnav/hud` exists and PlayNav runs (a claim left by a PlayNav that is
+  gone is ignored), the hint has the HUD. If PlayNav writes `share` there (6WB HUD, its own digits off), a thin comb
+  stays along the top of the picture, right of the distance text, and the arrow is drawn smaller below it; otherwise
+  the tachometer hides. Before PlayNav draws it waits (up to 2 s) for `/dev/shmem/hudtach/yielded` (rows kept, `10`
+  or `0`): written once everything the tachometer sent has reached the HUD. After the hint the whole frame comes back.
+- Each hide ends the hudsend session, so the next frame starts a fresh one (a HUD that restarted gets everything).
 - Nothing is written to the car except HUDTerminal messages; the coding is not touched.
 
 `hudtach.conf` next to the plugin (optional):

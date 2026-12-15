@@ -186,7 +186,7 @@ struct line {
     int dx, dy;                      /* the owner's offset for the element being drawn (ht_layout) */
 };
 
-struct ht_layout ht_layout;
+struct ht_layout ht_layout = { 0, 0, 0, 0, 0, 0, 100, 100, 0 };   /* no layout.conf yet: the designed size */
 
 void ht_layout_defaults(struct ht_layout *l)
 {
@@ -196,21 +196,24 @@ void ht_layout_defaults(struct ht_layout *l)
 
 int ht_layout_set(struct ht_layout *l, const char *key, const char *value)
 {
-    static const char *const keys[8] = { "bar_x", "bar_y", "gear_x", "gear_y", "rpm_x", "rpm_y", "gear_size",
-                                         "rpm_size" };
-    int *fields[8], lo = -HT_LAYOUT_RANGE, hi = HT_LAYOUT_RANGE;
+    static const char *const keys[9] = { "bar_x", "bar_y", "gear_x", "gear_y", "rpm_x", "rpm_y", "gear_size",
+                                         "rpm_size", "strip" };
+    int *fields[9], lo = -HT_LAYOUT_RANGE, hi = HT_LAYOUT_RANGE;
     long v;
     char *end;
     int i;
     fields[0] = &l->bar_x; fields[1] = &l->bar_y; fields[2] = &l->gear_x;
     fields[3] = &l->gear_y; fields[4] = &l->rpm_x; fields[5] = &l->rpm_y;
-    fields[6] = &l->gear_size; fields[7] = &l->rpm_size;
-    for (i = 0; i < 8; i++)
+    fields[6] = &l->gear_size; fields[7] = &l->rpm_size; fields[8] = &l->strip;
+    for (i = 0; i < 9; i++)
         if (!strcmp(key, keys[i]))
             break;
-    if (i == 8)
+    if (i == 9)
         return -1;
-    if (i >= 6) {
+    if (i == 8) {
+        lo = 0;
+        hi = 1;
+    } else if (i >= 6) {
         lo = HT_SIZE_MIN;
         hi = HT_SIZE_MAX;
     }
@@ -251,8 +254,8 @@ void ht_layout_parse(struct ht_layout *l, const char *text)
 int ht_layout_format(const struct ht_layout *l, char *out, int capacity)
 {
     int n = snprintf(out, (size_t)capacity,
-                     "bar_x=%d\nbar_y=%d\ngear_x=%d\ngear_y=%d\nrpm_x=%d\nrpm_y=%d\ngear_size=%d\nrpm_size=%d\n",
-                     l->bar_x, l->bar_y, l->gear_x, l->gear_y, l->rpm_x, l->rpm_y, l->gear_size, l->rpm_size);
+                     "bar_x=%d\nbar_y=%d\ngear_x=%d\ngear_y=%d\nrpm_x=%d\nrpm_y=%d\ngear_size=%d\nrpm_size=%d\nstrip=%d\n",
+                     l->bar_x, l->bar_y, l->gear_x, l->gear_y, l->rpm_x, l->rpm_y, l->gear_size, l->rpm_size, l->strip);
     return n < capacity ? n : -1;
 }
 
@@ -501,28 +504,59 @@ int ht_segments_for(const struct ht_config *c, int rpm)
 
 /* One polygon per colour (the 6WA answers ~4 messages a second, so a frame must be few messages): a comb with a
    base line under segments i0..i1-1, full-height teeth for the lit ones, short stubs for the rest. */
-static void put_comb(struct line *l, int i0, int i1, int lit)
+struct comb_shape {
+    int x0, w, gap;                   /* the first tooth's left edge, a tooth's width, the gap between two */
+    int y0, h, stub, foot;            /* top of a lit tooth, its height, an unlit stub's height, the base line */
+};
+static const struct comb_shape g_comb = { SEG_X0, SEG_W, SEG_GAP, SEG_Y0, SEG_H, SEG_STUB, 3 };
+/* The strip over a nav hint: rows 1..8, right of the display's distance text ("1.2 km" ends near x 41 of the
+   picture, emulator 2026-12-11), so teeth 48..116. */
+static const struct comb_shape g_strip = { 48, 5, 2, 1, 6, 2, 1 };
+
+static void put_comb_on(struct line *l, unsigned handle, const struct comb_shape *k, int i0, int i1, int lit)
 {
     int points[2 + 4 * HT_SEGMENTS][2], n = 0, i;
-    int xs = SEG_X0 + i0 * (SEG_W + SEG_GAP), xe = SEG_X0 + i1 * (SEG_W + SEG_GAP) - SEG_GAP;
-    int base = SEG_Y0 + SEG_H, bottom = base + 3;
+    int xs = k->x0 + i0 * (k->w + k->gap), xe = k->x0 + i1 * (k->w + k->gap) - k->gap;
+    int base = k->y0 + k->h, bottom = base + k->foot;
     if (i1 <= i0)
         return;
     points[n][0] = xe; points[n++][1] = bottom;
     points[n][0] = xs; points[n++][1] = bottom;
     for (i = i0; i < i1; i++) {
-        int x = SEG_X0 + i * (SEG_W + SEG_GAP), top = i < lit ? SEG_Y0 : base - SEG_STUB;
+        int x = k->x0 + i * (k->w + k->gap), top = i < lit ? k->y0 : base - k->stub;
         if (i > i0) {
             points[n][0] = x; points[n++][1] = base;
         }
         points[n][0] = x; points[n++][1] = top;
-        points[n][0] = x + SEG_W; points[n++][1] = top;
+        points[n][0] = x + k->w; points[n++][1] = top;
         if (i < i1 - 1) {
-            points[n][0] = x + SEG_W; points[n++][1] = base;
+            points[n][0] = x + k->w; points[n++][1] = base;
         }
     }
     points[n][0] = xe; points[n++][1] = base;
-    put_polygon(l, TPLANE, (const int (*)[2])points, n, 0, 0, 1);
+    put_polygon(l, handle, (const int (*)[2])points, n, 0, 0, 1);
+}
+
+static void put_comb(struct line *l, int i0, int i1, int lit)
+{
+    put_comb_on(l, TPLANE, &g_comb, i0, i1, lit);
+}
+
+/* White up to the red zone, red after it, all red at the shift point: two polygons at most. */
+static void put_comb_colours(struct line *l, unsigned handle, const struct comb_shape *k, const struct ht_config *c,
+                             int lit, int shift)
+{
+    int red_from = shift ? 0 : (int)((long)c->redline * HT_SEGMENTS / c->max_rpm);
+    if (red_from > HT_SEGMENTS)
+        red_from = HT_SEGMENTS;
+    if (red_from > 0) {
+        put_handle_byte(l, FILL_COLOR, handle, COLOR_LIT);
+        put_comb_on(l, handle, k, 0, red_from, lit);
+    }
+    if (red_from < HT_SEGMENTS) {
+        put_handle_byte(l, FILL_COLOR, handle, COLOR_RED);
+        put_comb_on(l, handle, k, red_from, HT_SEGMENTS, lit);
+    }
 }
 
 int ht_batch_segments(const struct ht_config *c, int lit, int shift, char *out, int capacity)
@@ -694,6 +728,84 @@ int ht_batch_text_hide(char *out, int capacity)
     return done(&l);
 }
 
+/* ---- 6WB HUD without a blink ------------------------------------------------------------------------------- */
+int ht_batch_frame(const struct ht_config *c, int buffer, int first, int lit, int shift, const char *gear,
+                   const char *rpm, char *out, int capacity)
+{
+    struct line l = { out, capacity, 0, 0, ht_layout.bar_x, ht_layout.bar_y };
+    unsigned draw = buffer ? H_TWIN : H_PLANE, other = buffer ? H_PLANE : H_TWIN;
+    int h;
+    out[0] = 0;
+    if (first) {
+        put_text16(&l, H_DISTANCE, "");
+        put_text16(&l, H_UNIT, "");
+        put_handle_byte(&l, SET_VISIBILITY, H_DISTANCE, 0);
+        put_handle_byte(&l, SET_VISIBILITY, H_UNIT, 0);
+        put_handle_byte(&l, LINE_WIDTH, H_PLANE, 0);
+        put_handle_byte(&l, LINE_WIDTH, H_TWIN, 0);
+    }
+    put_remove(&l, draw);
+    put_comb_colours(&l, draw, &g_comb, c, lit, shift);
+    if ((gear && gear[0]) || (rpm && rpm[0]))
+        put_handle_byte(&l, FILL_COLOR, draw, COLOR_LIT);
+    if (gear && gear[0]) {
+        l.dx = ht_layout.gear_x;
+        l.dy = ht_layout.gear_y;
+        h = scaled(22, ht_layout.gear_size);              /* bottoms level with the rpm at any size */
+        put_digits(&l, draw, gear, GEAR_X0, DIG_Y0 + DIG_H - h, scaled(13, ht_layout.gear_size), h,
+                   scaled(3, ht_layout.gear_size));
+    }
+    if (rpm && rpm[0]) {
+        l.dx = ht_layout.rpm_x;
+        l.dy = ht_layout.rpm_y;
+        h = scaled(DIG_H, ht_layout.rpm_size);
+        put_digits(&l, draw, rpm, DIG_X0, DIG_Y0 + DIG_H - h, scaled(DIG_W, ht_layout.rpm_size), h,
+                   scaled(DIG_T, ht_layout.rpm_size));
+    }
+    put_handle_byte(&l, SET_VISIBILITY, draw, 1);       /* the new one on first, then the old one off */
+    put_handle_byte(&l, SET_VISIBILITY, other, 0);
+    if (first)
+        put_handle_byte(&l, SET_VISIBILITY, H_AREA, 1);
+    return done(&l);
+}
+
+int ht_batch_strip(const struct ht_config *c, int yield, int from, int lit, int shift, char *out, int capacity)
+{
+    struct line l = { out, capacity, 0, 0, 0, 0 };
+    int pass, i, red_from = shift ? 0 : (int)((long)c->redline * HT_SEGMENTS / c->max_rpm);
+    out[0] = 0;
+    if (yield) {
+        put_remove(&l, H_PLANE);
+        put_handle_byte(&l, LINE_WIDTH, H_TWIN, 0);
+    }
+    if (yield || from < 0 || lit < from) {
+        put_remove(&l, H_TWIN);
+        put_comb_colours(&l, H_TWIN, &g_strip, c, lit, shift);
+        put_handle_byte(&l, SET_VISIBILITY, H_TWIN, 1);
+        return done(&l);
+    }
+    for (pass = 0; pass < 2; pass++) {                  /* the new teeth over their stubs, nothing erased */
+        int any = 0;
+        for (i = from; i < lit && i < HT_SEGMENTS; i++) {
+            int x = g_strip.x0 + i * (g_strip.w + g_strip.gap);
+            if ((i >= red_from) != pass)
+                continue;
+            if (!any++)
+                put_handle_byte(&l, FILL_COLOR, H_TWIN, pass ? COLOR_RED : COLOR_LIT);
+            put_rect(&l, H_TWIN, x, g_strip.y0, x + g_strip.w, g_strip.y0 + g_strip.h);
+        }
+    }
+    return done(&l);
+}
+
+int ht_batch_strip_clear(char *out, int capacity)
+{
+    struct line l = { out, capacity, 0, 0, 0, 0 };
+    out[0] = 0;
+    put_remove(&l, H_TWIN);
+    return done(&l);
+}
+
 /* ---- car data service -------------------------------------------------------------------------------------- */
 int ht_cds_parse(const char *line, struct ht_cds *out)
 {
@@ -724,9 +836,21 @@ int ht_cds_selector(int code)
     case 3: return HT_GEAR_P;
     case 4: return HT_GEAR_D;
     }
-    /* 5..12: the gearbox in D1..D8 - but S and manual send the same codes, so the owner's "D" for now (S1/M1 need
-       another signal, not found yet) */
-    return ht_cds_gear(code) ? HT_GEAR_D : 0;
+    return ht_cds_gear(code);       /* 5..12: the gearbox's gear, in D, S and manual alike */
+}
+
+int ht_gear_steady(struct ht_gear_hold *h, int gear, int hold)
+{
+    if (gear == h->candidate) {
+        if (h->count < 1000)
+            h->count++;
+    } else {
+        h->candidate = gear;
+        h->count = 1;
+    }
+    if ((gear >= 1 && gear <= 9) || h->count >= hold)
+        h->shown = gear;
+    return h->shown;
 }
 
 int ht_cds_gear(int code)
