@@ -87,6 +87,7 @@ static void test_frames(void)
         static const int rects[10] = { 0, 1, 5, 5, 4, 5, 6, 3, 7, 6 };
         assert(n > 0 && count_messages(line) == (gear ? 3 + rects[gear] : 1));
     }
+    assert(ht_batch_gear(HT_GEAR_D, "", line, sizeof line) > 0 && count_messages(line) == 3 + 5);   /* "d" */
     assert(ht_batch_show(line, sizeof line) > 0 && count_messages(line) == 5);
     assert(ht_batch_hide(line, sizeof line) > 0 && count_messages(line) == 5);
 }
@@ -113,12 +114,28 @@ static void test_cds(void)
     }
 }
 
+static void test_owner_settings(void)
+{
+    const char *old = "show = sport\nstyle=bar\ndisplay=6wa\nenabled=0\nstrip=0\n# keep\nfuture=42";
+    struct ht_layout l;
+    char fields[200], saved[512], changed[512];
+    ht_layout_parse(&l, old);
+    l.bar_x = 7;
+    l.strip = 1;
+    assert(ht_layout_format(&l, fields, sizeof fields) > 0);
+    assert(ht_merge(old, fields, saved, sizeof saved) > 0);
+    assert(strstr(saved, "bar_x=7\n") && strstr(saved, "strip=1\n") && !strstr(saved, "strip=0"));
+    assert(ht_option(saved, "show", "sport", "always", 0));
+    assert(ht_merge(saved, "show=always\n", changed, sizeof changed) > 0);
+    assert(!ht_option(changed, "show", "sport", "always", 1));
+    assert(strstr(changed, "style=bar\ndisplay=6wa\nenabled=0\n# keep\nfuture=42"));
+    assert(ht_merge(changed, "enabled=1\n", saved, 20) < 0);
+}
+
 static void test_layout(void)
 {
     struct ht_layout l;
-    struct ht_bar b;
-    struct ht_config c;
-    char line[HT_BATCH_BYTES], text[200];
+    char text[200];
     ht_layout_parse(&l, "# moved\nbar_x = 5\nbar_y=-3\ngear_x=99\nrpm_y=-99\nbogus=1\ngear_y=x\n");
     assert(l.bar_x == 5 && l.bar_y == -3 && l.gear_x == HT_LAYOUT_RANGE && l.rpm_y == -HT_LAYOUT_RANGE);
     assert(l.gear_y == 0 && l.rpm_x == 0 && l.gear_size == 100 && l.rpm_size == 100);
@@ -134,6 +151,17 @@ static void test_layout(void)
     }
     assert(ht_layout_format(&l, text, 10) < 0);
 
+    ht_layout_parse(&l, "strip=1\n");
+    assert(l.strip == 1);
+    ht_layout_parse(&l, "strip=7\n");
+    assert(l.strip == 1);
+}
+
+static void test_positions(void)
+{
+    struct ht_bar b;
+    struct ht_config c;
+    char line[HT_BATCH_BYTES];
     /* the lit bar moved 5 right, 3 up: y clamped to 0 at the top, x right edge clamped to 120 */
     ht_config_defaults(&c);
     ht_layout_defaults(&ht_layout);
@@ -154,13 +182,13 @@ static void test_layout(void)
     ht_layout_defaults(&ht_layout);
     ht_batch_gear(0, "1.5", line, sizeof line);
     assert(count_messages(line) == 3 + 2 + 1 + 5);
-    assert(strstr(line, "2:21d:001f0000030400590036005b0036005b003f0059003f"));     /* "1": its right stroke, 89..91 x 54..63 */
+    assert(strstr(line, "2:21d:001f0000030400590036005b0036005b003f0059003f"));
     ht_layout.rpm_size = 200;
     ht_batch_gear(0, "1.5", line, sizeof line);
-    assert(strstr(line, "2:21d:001f0000030400600026006400260064003800600038"));       /* twice as tall, bottoms level (y 38) */
+    assert(strstr(line, "2:21d:001f0000030400600026006400260064003800600038"));
     ht_layout.gear_size = 50;
     ht_batch_gear(8, "", line, sizeof line);
-    assert(strstr(line, "2:21d:001f00000304002c002e003c002e003c0032002c0032"));       /* gear 8 at half size: top at y 46, bottom kept at 70 */
+    assert(strstr(line, "2:21d:001f00000304002c002e003c002e003c0032002c0032"));
     ht_layout_defaults(&ht_layout);
     ht_text_mode = 1;
     ht_instance = 0;
@@ -183,10 +211,6 @@ static void test_layout(void)
     ht_text_mode = 0;
     ht_instance = 2;
     ht_layout_defaults(&ht_layout);
-    ht_layout_parse(&l, "strip=1\n");
-    assert(l.strip == 1);
-    ht_layout_parse(&l, "strip=7\n");
-    assert(l.strip == 1);
 }
 
 static void test_double_buffer(void)
@@ -213,7 +237,9 @@ static void test_double_buffer(void)
 
 int main(void)
 {
+    test_owner_settings();
     test_layout();
+    test_positions();
     test_cds();
     test_config();
     test_gear();

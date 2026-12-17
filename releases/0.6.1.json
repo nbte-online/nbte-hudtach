@@ -1,0 +1,14 @@
+{
+  "name": "HudTach",
+  "version": "0.6.1",
+  "sha256": "1fec9ece276cba2655b9699d91b9ff054d92a67f97d3d38417a72ff6be2eb944",
+  "bytes": 133440,
+  "files": 7,
+  "released": "2026-12-17",
+  "notes": [
+    "Sport only is the default (a saved Always stays); an automatic outside Sport shows D, the gear number only in Sport"
+  ],
+  "requires": [
+    "apps-menu"
+  ]
+}

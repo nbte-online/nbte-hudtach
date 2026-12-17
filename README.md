@@ -1,6 +1,6 @@
 # HudTach — rpm bar and gear on the head-up display ("HUD Tachometer")
 
-![The HUD Tachometer screen](main-screen.png)
+![Earlier main screen, before the Show button was added](main-screen.png)
 ![The sample frame on the head-up display: gear 3, 5.7 thousand rpm, the comb](hud-frame.png)
 ![Position on the HUD](screenshot.png)
 
@@ -16,12 +16,13 @@ Status: **0.2.0, works in the emulator** (a real head-unit image). Not yet run o
 - Above the comb: the gear (P R N D or 1..8) and the rpm in thousands ("5.7"), seven-segment digits. Their sizes
   (50..200 %) and the position of the comb, the gear and the rpm are set on the HudTach screen (sliders) and kept in
   `/var/opt/hudtach/layout.conf`, which survives updates. While the screen is open a sample frame is shown.
-- "Look: bar only" on the position screen: the comb alone, no gear and no rpm digits (`strip=1` in `layout.conf`).
+- "Look: bar only" on the position screen: only the bar on 6WA, cluster and both HUD styles, without gear or rpm
+  digits (`strip=1` in `layout.conf`).
 - No blink on the 6WB HUD (0.6.0): each frame is drawn whole into the hidden one of the two HUD pictures, which is
   then shown before the other is hidden; at most ~4 frames a second, the rpm digits change at most twice a second.
   The gear: a number shows at once, P R N D (or no gear) only after ~0.6 s, so a short N between gears does not blink.
-  D, S and manual all show the gearbox's gear 1..8.
-- `style=bar` in `hudtach.conf` brings back the older 6WB look: a solid bar with an orange band and a large gear.
+  The gearbox's gear 1..8 shows in Sport (SPORT, SPORT+, DSC OFF); outside Sport an automatic shows "D" (a seven-segment "d" on the 6WB HUD).
+- `style=bar` in `layout.conf` brings back the older 6WB look: a solid bar with an orange band and a large gear.
 - Speed is drawn by the HUD itself, as always.
 - Engine idle for 3 s — everything hides. Nothing is shown until the first revolution.
 
@@ -34,7 +35,8 @@ head-unit CDS (Car Data Service) --plugin subscribes--> /dev/shmem/hudtach/cds "
    --> hudsend -s 2 (one session, an stdin line = a packet) --> HUDTerminal inst 2: plane 0x20, twin 0x1F
 ```
 
-- CDS: `engine.RPMSpeed`, `driving.speedActual`, `driving.gear` (1 N, 2 R, 3 P, 4 D, 5..12 = D1..D8; on the car 2026-12-10: P/R/N confirmed, S and manual send the same 5..12 as D, shiftIndicator stayed 0;
+- CDS: `engine.RPMSpeed`, `driving.speedActual`, `driving.gear` (1 N, 2 R, 3 P, 4 D, 5..12 = D1..D8; on the car
+  2026-12-10: P/R/N confirmed, S and manual send the same 5..12 as D, shiftIndicator stayed 0;
   on a 6WA HudTach shows P R N D),
   `driving.shiftIndicator` (logged only, values not yet known). The CDS `driving.gear` values come from the open
   MGD4096/IDRIVE_GAUGE_APP description (verified there on an F40). In the emulator CDS gives speed and gear 0 but no
@@ -42,8 +44,8 @@ head-unit CDS (Car Data Service) --plugin subscribes--> /dev/shmem/hudtach/cds "
   `/dev/shmem/hudtach-app.log`.
 
 - `hudtach-qnx` — a daemon, 120 ms tick, sends only what changed. The plugin starts it as the HMI loads.
-- `libHudTach.so` (file `HudTach`) — the screen, opened from My Vehicle > Apps: two status lines, "Tachometer on / off", "How it
-  works".
+- `libHudTach.so` (file `HudTach`) — the screen, opened from My Vehicle > Apps: two status lines, "Tachometer on / off",
+  "Show: always / Sport only", "Position on the HUD" and "How it works".
 - Navigation has priority: while `/dev/shmem/playnav/hud` exists and PlayNav runs (a claim left by a PlayNav that is
   gone is ignored), the hint has the HUD. If PlayNav writes `share` there (6WB HUD, its own digits off), a thin comb
   stays along the top of the picture, right of the distance text, and the arrow is drawn smaller below it; otherwise
@@ -52,13 +54,18 @@ head-unit CDS (Car Data Service) --plugin subscribes--> /dev/shmem/hudtach/cds "
 - Each hide ends the hudsend session, so the next frame starts a fresh one (a HUD that restarted gets everything).
 - Nothing is written to the car except HUDTerminal messages; the coding is not touched.
 
-`hudtach.conf` next to the plugin (optional):
+The main screen saves `enabled=0|1` and `show=always|sport` in `/var/opt/hudtach/layout.conf`.
+These settings survive reboots and plugin updates. Look, sliders and position reset keep other keys.
+The position preview ignores the driving mode. Sport only also applies to the shared navigation strip.
+
+Set `display` and `style` in the same file and restart HudTach to apply them.
+The optional plugin file `hudtach.conf` supplies defaults. Owner settings take priority.
 
 | key | default | what it is |
 |---|---|---|
 | `display` | `hud` (or `6wa` when PlayNav found a 6WA) | `hud` 6WB HUD, `6wa` text-mode cluster, `cluster` |
 | `style` | `comb` | `bar`: the solid 6WB bar instead of the comb (HUD only) |
-| `show` | `always` | `sport`: on the display only in SPORT, SPORT+ and DSC OFF (driving experience switch). While the car has sent no mode it stays on (also read from `/var/opt/hudtach/layout.conf`, which survives updates) |
+| `show` | `sport` | `sport`: only in SPORT, SPORT+, DSC OFF; `always`: in every mode. The tachometer stays visible until a mode is known. |
 | `max_rpm` | 7000 | end of the bar |
 | `redline` | 6500 | start of the redline |
 | `shift` | 6000 | the bar turns orange from this rpm |
@@ -67,8 +74,7 @@ head-unit CDS (Car Data Service) --plugin subscribes--> /dev/shmem/hudtach/cds "
 | `gateway`, `gw_port`, `tester` | from `Plugins/*/gateway-ip.txt` | gateway address |
 | `samples=FILE`, `sink=FILE` | — | tests: data from a file, packets to a file |
 
-State in `/dev/shmem/hudtach/` (RAM): `cds` (written by the plugin), `screen.txt`, `hudtach.log`, `hudtach.pid`,
-and the `off` switch.
+State in `/dev/shmem/hudtach/` (RAM): `cds` (written by the plugin), `screen.txt`, `hudtach.log`, and `hudtach.pid`.
 
 ## Open
 

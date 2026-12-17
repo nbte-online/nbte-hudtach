@@ -7,6 +7,7 @@
 Run: python3 tools/test.py HudTach
 """
 import os
+from pathlib import Path
 import shutil
 import subprocess
 import sys
@@ -83,11 +84,12 @@ class Daemon(unittest.TestCase):
         with open(os.path.join(work, "samples"), "w") as f:
             f.write("".join("%s\n" % s for s in samples))
         with open(os.path.join(work, "hudtach.conf"), "w") as f:
-            f.write("samples=%s/samples\nsink=%s\n%s" % (work, sink, conf if "style=" in conf else "style=bar\n" + conf))
+            f.write("samples=%s/samples\nsink=%s\n%s" % (work, sink,
+                                                      conf if "style=" in conf else "style=bar\n" + conf))
         subprocess.run([BIN["daemon"], "serve", "--state", os.path.join(work, "state"), "--dir", work], check=True,
                        timeout=20)
-        lines = open(sink).read().splitlines() if os.path.exists(sink) else []
-        screen = open(os.path.join(work, "state", "screen.txt")).read()
+        lines = Path(sink).read_text().splitlines() if os.path.exists(sink) else []
+        screen = Path(work, "state", "screen.txt").read_text()
         return lines, screen
 
     def test_frames_follow_the_engine(self):
@@ -156,11 +158,33 @@ class Daemon(unittest.TestCase):
         layout = os.path.join(work, "layout.conf")
         with open(layout, "w") as f:
             f.write("strip=1\n")
-        lines, _ = self.run_daemon(["3000 50 7", "3000 50 7"], "style=comb\nlayout=%s\n" % layout)
-        comb = polygons(lines[0], 0x1F)
-        self.assertLessEqual(len(comb), 2)                                           # white + red comb, no digits
-        self.assertTrue(all(r[1] >= 40 for r in comb))                               # nothing above the comb
-        self.assertEqual(min(r[0] for r in comb), 10)
+        cases = [("display=6wa", 0, 5), ("style=bar", 2, 0x20),
+                 ("style=comb", 2, 0x1F), ("display=cluster", 0, 0x20)]
+        for config, instance, plane in cases:
+            with self.subTest(config=config):
+                lines, _ = self.run_daemon(["3000 50 7", "3000 50 7"], "%s\nlayout=%s\n" % (config, layout))
+                drawn = {(i, int.from_bytes(d[:2], "big")) for line in lines for i, f, d in words(line)
+                         if f == hudterm.IMAGE_ADD_POLYGON}
+                self.assertEqual(drawn, {(instance, plane)})
+                if plane == 0x1F:
+                    comb = polygons(lines[0], plane)
+                    self.assertLessEqual(len(comb), 2)
+                    self.assertTrue(all(r[1] >= 40 for r in comb))
+                    self.assertEqual(min(r[0] for r in comb), 10)
+
+    def test_owner_settings_override_defaults_in_fresh_state(self):
+        layout = os.path.join(tempfile.mkdtemp(dir=BIN["dir"]), "layout.conf")
+        conf = "display=6wa\nstyle=bar\nlayout=%s\n" % layout
+        for enabled in (0, 0, 1):
+            with open(layout, "w") as f:
+                f.write("display=hud\nstyle=comb\nenabled=%d\n" % enabled)
+            lines, screen = self.run_daemon(["3000 50 7"] * 2, conf)
+            if enabled:
+                self.assertTrue(polygons(lines[0], 0x1F))
+                self.assertTrue(all(i == 2 for i, _, _ in words(lines[0])))
+            else:
+                self.assertEqual(lines, [])
+                self.assertIn("Tachometer: off", screen)
 
     def test_nav_hint_keeps_a_strip_at_the_top(self):
         # PlayNav's claim "share": our frame goes, a thin comb stays along the top of the twin picture; the plane
@@ -216,6 +240,15 @@ class Daemon(unittest.TestCase):
         mode(3)
         lines, _ = self.run_daemon(["3000 50 7", "3000 50 7"], "layout=%s\ndrive=%s\n" % (layout, drive))
         self.assertEqual(lines, [])
+        lines, _ = self.run_daemon(["3000 50 7", "3000 50 7"], "drive=%s\n" % drive)    # default: Sport only
+        self.assertEqual(lines, [])
+        lines, screen = self.run_daemon(["3000 50 7", "3000 50 7"], "show=always\ndrive=%s\n" % drive)
+        self.assertEqual(len(lines), 2)
+        self.assertIn("gear D", screen)                                            # COMFORT: D, not the number
+        mode(4)
+        _, screen = self.run_daemon(["3000 50 7", "3000 50 7"], "show=always\ndrive=%s\n" % drive)
+        self.assertNotIn("gear D", screen)
+        mode(3)
         os.unlink(drive)                                                              # no mode known: shown
         lines, _ = self.run_daemon(["3000 50 7", "3000 50 7"], "show=sport\ndrive=%s\n" % drive)
         self.assertEqual(len(lines), 2)
@@ -252,9 +285,9 @@ class Daemon(unittest.TestCase):
         daemon = subprocess.Popen([BIN["daemon"], "serve", "--state", state, "--dir", work])
         try:
             deadline = time.time() + 5
-            while time.time() < deadline and not (os.path.exists(sink) and open(sink).read().count("\n") >= 1):
+            while time.time() < deadline and not (os.path.exists(sink) and Path(sink).read_text().count("\n") >= 1):
                 time.sleep(0.05)
-            lines = open(sink).read().splitlines()
+            lines = Path(sink).read_text().splitlines()
             self.assertEqual(len(gear_rects(lines[0])), 4)                        # 4: four segments
             self.assertIn("gear 4  (CDS)", open(os.path.join(state, "screen.txt")).read())
         finally:
@@ -278,9 +311,9 @@ class Daemon(unittest.TestCase):
 
         def wait_lines(count):
             deadline = time.time() + 6
-            while time.time() < deadline and not (os.path.exists(sink) and open(sink).read().count("\n") >= count):
+            while time.time() < deadline and not (os.path.exists(sink) and Path(sink).read_text().count("\n") >= count):
                 time.sleep(0.05)
-            return open(sink).read().splitlines() if os.path.exists(sink) else []
+            return Path(sink).read_text().splitlines() if os.path.exists(sink) else []
 
         daemon = subprocess.Popen([BIN["daemon"], "serve", "--state", state, "--dir", work])
         try:

@@ -23,6 +23,7 @@ TOOLS = {
     "iap2": ("nbte.iap2", "decode CarPlay route guidance records"),
     "symbols": ("nbte.check_symbols", "check that a plugin's imports exist in the firmware libraries"),
     "guest": ("nbte.emu.guest", "emulator: run a command or copy a file in the guest"),
+    "touchpad": ("nbte.emu.touchpad", "emulator: a page with a stand-in for the controller's touch pad"),
     "frames": ("nbte.emu.frames", "emulator: save the current frame of a display as PNG"),
     "menu": ("nbte.emu.menu", "emulator: walk a menu path and save the screen it ends on"),
     "runs": ("nbte.emu.runs", "emulator: where the live run is"),

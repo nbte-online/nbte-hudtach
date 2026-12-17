@@ -35,6 +35,7 @@ typedef struct {
     int surface, w, h, shown;
     char order[256];                      /* the layer's original render order, "256" or "256,300" */
     int hmi_visible;                      /* surface 256's original visibility */
+    int dst[4];                           /* 256's destination region on the screen (x y w h), ours goes there */
     char restore_path[96], self[160];
 } NbteOverlay;
 
@@ -42,6 +43,10 @@ typedef struct {
 int nbte_overlay_open(NbteOverlay *o, int surface, int w, int h, const char *self);
 int nbte_overlay_show(NbteOverlay *o);
 void nbte_overlay_restore(NbteOverlay *o);
+/* The HMI's own surface 256: its size (what the HMI draws, 1280x480 on some cars where the emulator has 1440x540)
+ * and where LayerManager puts it on the screen. Draw a window of that size and it lands where the HMI was.
+ * 0, or -1 with w, h, dst left as they were (no LayerManagerControl, no surface 256). */
+int nbte_overlay_hmi_geometry(int *w, int *h, int dst[4]);
 /* 1 when argv asks for the guard: it has run to the end (the watched process is gone); main returns then. */
 int nbte_overlay_guard_main(int argc, char **argv);
 
@@ -49,6 +54,8 @@ int nbte_overlay_guard_main(int argc, char **argv);
 int nbte_overlay_parse_order(const char *text, char *out, int cap);   /* count of ids, -1 when not found */
 int nbte_overlay_parse_visibility(const char *text);                  /* 0 / 1, -1 when not found */
 int nbte_overlay_has_surface(const char *text, int surface);
+/* "- original size: x=W, y=H" -> 2 values, "- destination region: x=.., y=.., w=.., h=.." -> 4; -1 when absent */
+int nbte_overlay_parse_numbers(const char *text, const char *key, int *out, int count);
 int nbte_overlay_commands(const NbteOverlay *o, int show, char *out, int cap);   /* LMC argument lines */
 
 #endif

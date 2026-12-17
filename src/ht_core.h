@@ -39,6 +39,10 @@ void ht_config_defaults(struct ht_config *c);
  * it, the daemon reads it again when it changes. Points are clamped to the picture (the 6WA drops a polygon with a
  * point at x < ~5). */
 #define HT_LAYOUT_RANGE 40
+#define HT_LAYOUT_BYTES 4096
+int ht_option(const char *text, const char *name, const char *yes, const char *no, int fallback);
+int ht_merge(const char *old_text, const char *updates, char *out, int capacity);
+
 struct ht_layout {
     int bar_x, bar_y;                /* the rpm bar (HUD) / the segment comb (6WA) */
     int gear_x, gear_y;              /* the gear */
@@ -120,7 +124,7 @@ int ht_batch_text(const char *distance, const char *unit, int first, char *out, 
 int ht_batch_text_hide(char *out, int capacity);
 #define HT_SEGMENTS 10                /* 6WA bar blocks */
 int ht_segments_for(const struct ht_config *c, int rpm);
-int ht_batch_segments(const struct ht_config *c, int lit, int shift, char *out, int capacity);                     /* everything off, planes emptied */
+int ht_batch_segments(const struct ht_config *c, int lit, int shift, char *out, int capacity);
 int ht_batch_segments_add(const struct ht_config *c, int from, int lit, int shift, char *out, int capacity);
 
 /* 6WB HUD (instance 2), comb look, drawn without a blink: the whole frame (comb, and the gear + rpm digits unless

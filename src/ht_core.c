@@ -228,33 +228,78 @@ int ht_layout_set(struct ht_layout *l, const char *key, const char *value)
     return 0;
 }
 
+static const char *next_pair(const char *text, char key[16], char value[16])
+{
+    const char *end = strchr(text, '\n'), *eq, *p;
+    int k = 0, v = 0;
+    if (!end)
+        end = text + strlen(text);
+    eq = memchr(text, '=', (size_t)(end - text));
+    if (eq && *text != '#') {
+        for (p = text; p < eq && k < 15; p++)
+            if (*p != ' ' && *p != '\t' && *p != '\r')
+                key[k++] = *p;
+        for (p = eq + 1; p < end && v < 15; p++)
+            if (*p != ' ' && *p != '\t' && *p != '\r')
+                value[v++] = *p;
+    }
+    key[k] = value[v] = 0;
+    return *end ? end + 1 : end;
+}
+
 void ht_layout_parse(struct ht_layout *l, const char *text)
 {
     char key[16], value[16];
     ht_layout_defaults(l);
     while (text && *text) {
-        const char *eol = strchr(text, '\n'), *eq;
-        int n = eol ? (int)(eol - text) : (int)strlen(text), k = 0, v = 0;
-        eq = memchr(text, '=', (size_t)n);
-        if (eq && text[0] != '#') {
-            const char *p;
-            for (p = text; p < eq && k < (int)sizeof key - 1; p++)
-                if (*p != ' ' && *p != '\t' && *p != '\r')
-                    key[k++] = *p;
-            for (p = eq + 1; p < text + n && v < (int)sizeof value - 1; p++)
-                if (*p != ' ' && *p != '\t' && *p != '\r')
-                    value[v++] = *p;
-            key[k] = value[v] = 0;
-            ht_layout_set(l, key, value);
-        }
-        text = eol ? eol + 1 : 0;
+        text = next_pair(text, key, value);
+        ht_layout_set(l, key, value);
     }
+}
+
+int ht_option(const char *text, const char *name, const char *yes, const char *no, int fallback)
+{
+    char key[16], value[16];
+    while (*text) {
+        text = next_pair(text, key, value);
+        if (!strcmp(key, name) && (!strcmp(value, yes) || !strcmp(value, no)))
+            fallback = !strcmp(value, yes);
+    }
+    return fallback;
+}
+
+/* Updates are complete, newline-terminated settings. Keep all other lines verbatim. */
+int ht_merge(const char *old_text, const char *updates, char *out, int capacity)
+{
+    char key[16], other[16], value[16];
+    int n = (int)strlen(updates);
+    if (n >= capacity)
+        return -1;
+    memcpy(out, updates, (size_t)n);
+    while (*old_text) {
+        const char *next = next_pair(old_text, key, value), *p = updates;
+        int len = (int)(next - old_text), replaced = 0;
+        while (*p && !replaced) {
+            p = next_pair(p, other, value);
+            replaced = key[0] && !strcmp(key, other);
+        }
+        if (!replaced) {
+            if (len >= capacity - n)
+                return -1;
+            memcpy(out + n, old_text, (size_t)len);
+            n += len;
+        }
+        old_text = next;
+    }
+    out[n] = 0;
+    return n;
 }
 
 int ht_layout_format(const struct ht_layout *l, char *out, int capacity)
 {
     int n = snprintf(out, (size_t)capacity,
-                     "bar_x=%d\nbar_y=%d\ngear_x=%d\ngear_y=%d\nrpm_x=%d\nrpm_y=%d\ngear_size=%d\nrpm_size=%d\nstrip=%d\n",
+                     "bar_x=%d\nbar_y=%d\ngear_x=%d\ngear_y=%d\nrpm_x=%d\nrpm_y=%d\n"
+                     "gear_size=%d\nrpm_size=%d\nstrip=%d\n",
                      l->bar_x, l->bar_y, l->gear_x, l->gear_y, l->rpm_x, l->rpm_y, l->gear_size, l->rpm_size, l->strip);
     return n < capacity ? n : -1;
 }
@@ -349,7 +394,8 @@ int ht_batch_bar(const struct ht_bar *bar, char *out, int capacity)
     put_handle_byte(&l, LINE_WIDTH, H_PLANE, 0);
     if (bar->red_from < HT_BAR_WIDTH && bar->lit < HT_BAR_WIDTH) {
         put_handle_byte(&l, FILL_COLOR, H_PLANE, COLOR_SHIFT);
-        put_rect(&l, H_PLANE, bar->red_from > bar->lit ? bar->red_from : bar->lit, BAR_HEIGHT - ZONE_HEIGHT, HT_BAR_WIDTH,
+        put_rect(&l, H_PLANE, bar->red_from > bar->lit ? bar->red_from : bar->lit, BAR_HEIGHT - ZONE_HEIGHT,
+                 HT_BAR_WIDTH,
                  BAR_HEIGHT);
     }
     if (bar->lit > 0) {
@@ -389,17 +435,18 @@ int ht_batch_gear(int gear, const char *rpm, char *out, int capacity)
     int i, u = GLYPH_UNIT * ht_layout.gear_size;          /* glyph grid step in hundredths of a pixel */
 #define GX(v) (GLYPH_X + ((v) * u + 50) / 100)
 #define GY(v) (HUD_RPM_BOTTOM - ((12 - (v)) * u + 50) / 100)   /* bottom stays: sizes keep one baseline */
+    unsigned lit = gear > 0 && gear <= 9 ? g_digit[gear] : gear == HT_GEAR_D ? 0x5E : 0;   /* 0x5E: a "d" */
     out[0] = 0;
     put_remove(&l, H_TWIN);
-    if ((gear > 0 && gear <= 9) || (rpm && rpm[0])) {
+    if (lit || gear == 1 || (rpm && rpm[0])) {
         put_handle_byte(&l, LINE_WIDTH, H_TWIN, 0);
         put_handle_byte(&l, FILL_COLOR, H_TWIN, COLOR_LIT);
     }
-    if (gear > 0 && gear <= 9) {
+    if (lit || gear == 1) {
         if (gear == 1)
             put_rect(&l, H_TWIN, GX(3), GY(0), GX(5), GY(12));
         for (i = 0; i < 7; i++)
-            if (g_digit[gear] & (1u << i))
+            if (lit & (1u << i))
                 put_rect(&l, H_TWIN, GX(g_segment[i][0]), GY(g_segment[i][1]), GX(g_segment[i][2]),
                          GY(g_segment[i][3]));
     }
@@ -483,7 +530,7 @@ void ht_text_for(const struct ht_config *c, int rpm, int gear, char distance[12]
 }
 
 /* The 6WA bar: HT_SEGMENTS blocks in picture 5, inside the car-tested glyph box (20,-10)-(120,90). */
-#define SEG_X0   10                       /* leftmost: the 6WA drops a polygon with any point at x < ~5 (car 2026-12-10) */
+#define SEG_X0   10                       /* 6WA drops a polygon with any point at x < ~5 (car 2026-12-10) */
 #define SEG_W    8
 #define SEG_GAP  2
 #define SEG_Y0   40                       /* owner-picked on the car, 2026-12-10: x10 y40 */
@@ -698,6 +745,12 @@ int ht_batch_text(const char *distance, const char *unit, int first, char *out, 
         put_handle_byte(&l, LINE_WIDTH, TTWIN, 0);
     }
     put_remove(&l, TTWIN);
+    if (ht_layout.strip) {
+        put_handle_byte(&l, SET_VISIBILITY, TTWIN, 0);
+        if (first)
+            put_handle_byte(&l, SET_VISIBILITY, TAREA, 1);
+        return done(&l);
+    }
     put_handle_byte(&l, FILL_COLOR, TTWIN, COLOR_LIT);
     l.dx = ht_layout.gear_x;
     l.dy = ht_layout.gear_y;

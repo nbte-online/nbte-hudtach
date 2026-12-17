@@ -42,7 +42,18 @@ def apps_shape(x, y):
     return best
 
 
-NAMES = {"apps": apps_shape}
+def browser_shape(x, y):
+    """Signed distance of a globe: a ring with an equator and a meridian ellipse inside, and the globe's centre."""
+    cx, cy, radius = 100.0, 92.0, 72.0
+    ring = math.hypot(x - cx, y - cy) - radius
+    equator = abs(y - cy) if abs(x - cx) <= radius else 1e9
+    ex, ey = (x - cx) / 32.0, (y - cy) / radius
+    meridian = abs(math.hypot(ex, ey) - 1.0) * 32.0
+    # inside the ring the lines carve the glass: the tube follows them as it follows the ring
+    return max(ring, -min(equator, meridian)), cx, cy
+
+
+NAMES = {"apps": apps_shape, "browser": browser_shape}
 
 
 def tube(shape, x, y, distance):

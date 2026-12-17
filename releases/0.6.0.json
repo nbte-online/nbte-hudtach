@@ -1,0 +1,14 @@
+{
+  "name": "HudTach",
+  "version": "0.6.0",
+  "sha256": "9cf3fa6e0ef396b9b17b9be386c06b73fff05945ef242007556b3118c14a6c17",
+  "bytes": 133008,
+  "files": 7,
+  "released": "2026-12-16",
+  "notes": [
+    "Bar-only mode honoured; HUD on/off and display settings kept across restarts and updates"
+  ],
+  "requires": [
+    "apps-menu"
+  ]
+}

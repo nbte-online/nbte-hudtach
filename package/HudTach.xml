@@ -2,14 +2,16 @@
 <!-- HudTach: "HUD Tachometer" in the Apps list (My Vehicle > Apps, nbtapp.ini apps_list); its own entry hooks to the
      stock main menu screen 3, so it has no row of its own. Ids shared with src/hudtach_app.cpp. -->
 <pluginApps>
-  <pluginApp applicationType="Custom" applicationWeight="209" entryButtonFocusID="32758" insertStateID="3" text="HUD Tachometer">
+  <pluginApp applicationType="Custom" applicationWeight="209" entryButtonFocusID="32758"
+             insertStateID="3" text="HUD Tachometer">
     <entryButton id="3" action="20" />
     <actions>
       <hmiAction id="20" target="300" />
       <raAction id="41" />
       <hmiAction id="13" target="310" />
       <hmiAction id="14" target="320" />
-      <!-- sliders 321..326: press 101,103,..111, turn 102,104,..112; Reset 113; Look 119 (button 333, label 133); sizes 331/332: 115/116, 117/118 -->
+      <!-- sliders 321..326: press 101,103,..111, turn 102,104,..112; Reset 113; Look 119 (button 333, label 133);
+           sizes 331/332: 115/116, 117/118 -->
       <raAction id="101" />
       <raAction id="102" />
       <raAction id="103" />
@@ -28,6 +30,7 @@
       <raAction id="117" />
       <raAction id="118" />
       <raAction id="119" />
+      <raAction id="120" />
     </actions>
     <models>
       <raDataModel id="71" />
@@ -42,6 +45,7 @@
       <raGaugeModel id="126" increment="2" max="80" min="0" value="40" />
       <raDataModel id="127" />
       <raDataModel id="133" />
+      <raDataModel id="134" />
       <raGaugeModel id="131" increment="1" max="30" min="0" value="10" />
       <raGaugeModel id="132" increment="1" max="30" min="0" value="10" />
     </models>
@@ -52,9 +56,11 @@
     <hmiStates>
       <hmiState id="300" text="HUD Tachometer">
         <components>
-          <label id="371" model="71" text="Starting..."><properties><property id="2" value="false"/></properties></label>
+          <label id="371" model="71" text="Starting...">
+            <properties><property id="2" value="false"/></properties></label>
           <label id="372" model="72" text=" "><properties><property id="2" value="false"/></properties></label>
           <button id="301" action="41" model="79" text="Tachometer on / off" />
+          <button id="304" action="120" model="134" text="Show: always" />
           <button id="303" action="14" text="Position on the HUD" />
           <button id="302" action="13" text="How it works" />
           <label id="378" model="78" text="HudTach"><properties><property id="2" value="false"/></properties></label>
@@ -72,7 +78,8 @@
       </hmiState>
       <hmiState id="320" parentId="300" text="Position on the HUD">
         <components>
-          <label id="328" model="127" text="The HUD shows a sample frame"><properties><property id="2" value="false"/></properties></label>
+          <label id="328" model="127" text="The HUD shows a sample frame">
+            <properties><property id="2" value="false"/></properties></label>
           <gauge id="321" action="101" changeAction="102" model="121" text="Bar left/right" />
           <gauge id="322" action="103" changeAction="104" model="122" text="Bar up/down" />
           <gauge id="323" action="105" changeAction="106" model="123" text="Gear left/right" />

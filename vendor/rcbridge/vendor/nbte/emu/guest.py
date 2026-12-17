@@ -23,9 +23,11 @@ SSH_OPTIONS = ["-p", str(SSH_PORT), "-o", "HostKeyAlgorithms=+ssh-rsa", "-o", "P
                "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR",
                "-o", "ConnectTimeout=10",
                # one connection for every call: the guest's inetd starts an sshd per connection and stops answering
-               # after a few hundred in a row (menu walks, reviews); a dead guest ends a session in 15 s, not never
+               # after a few hundred in a row (menu walks, reviews); a dead guest ends a session in 2 min, not never.
+               # Not sooner: a guest busy for 15 s (a 25 MB upload, an HMI restart) took the shared connection and
+               # every session in it down with exit 255
                "-o", "ControlMaster=auto", "-o", f"ControlPath={tempfile.gettempdir()}/nbte-emu-ssh-%p",
-               "-o", "ControlPersist=300", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3",
+               "-o", "ControlPersist=300", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=8",
                # the guest has the password only; keys offered by the host's ssh-agent first end in "Too many
                # authentication failures" once the agent holds five of them
                "-o", "PubkeyAuthentication=no"]

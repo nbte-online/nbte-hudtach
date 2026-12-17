@@ -7,12 +7,12 @@
 // text 4x a second while the screen is in use, and otherwise only looks for a review request every 2 s.
 //
 // ids shared with HudTach.xml:
-//   hmiState 300  main: two status lines (raDataModel 71, 72), button Tachometer (raAction 41, label raDataModel 79: "Tachometer: on"),
+//   hmiState 300  status (71, 72), Tachometer (action 41, model 79), Show (action 120, model 134),
 //                 How it works (hmiAction 13 -> 310), version label (raDataModel 78)
 //   hmiState 310  explanation (static labels)
 //   hmiState 320  Position on the HUD (hmiAction 14 from 300): note (raDataModel 127), six sliders 321..326 (gauge,
 //                 raGaugeModel 121..126, 0..80 step 2, 40 = the default place; press 101,103..111, turn 102,104..112)
-//                 for bar / gear / rpm x and y, Back to the default place (raAction 113), Look full / bar only (raAction 119). Every turn writes
+//                 for bar / gear / rpm x and y, Reset (113), Look (119). Every turn writes
 //                 /var/opt/hudtach/layout.conf (outside the plugin folder: an update keeps it) and the state file
 //                 "preview" (unix time + 60 s): the daemon draws a sample frame while it is in the future and reads the
 //                 layout again within ~1 s, so the owner sees the HUD move while turning.
@@ -28,11 +28,12 @@
 #include "nbte_drive_cds.hpp"
 #include "ht_core.h"
 
-#define HT_APP_VERSION "0.6.0"
+#define HT_APP_VERSION "0.6.1"
 
 namespace {
 
 const unsigned kMainState = 300;
+const unsigned kActShow = 120, kShowModel = 134;
 const unsigned kActToggle = 41;
 const unsigned kLineModel0 = 71, kLineCount = 2, kVersionModel = 78;
 const unsigned kButtonModel = 79;
@@ -50,7 +51,7 @@ const unsigned kActLook = 119, kLookModel = 133;   // "Look: full" / "Look: bar 
 const int kSliderMid = 40;                        // raGaugeModel 0..80: 40 = no offset
 const long kPreviewS = 60;                        // the sample frame stays this long after the last turn
 const char* const kLayoutDir = "/var/opt/hudtach";
-const char* const kLayoutPath = "/var/opt/hudtach/layout.conf";               // screen.txt line 3, "Tachometer: on", on the button (T41)
+const char* const kLayoutPath = "/var/opt/hudtach/layout.conf";
 const char* const kStateDir = "/dev/shmem/hudtach";
 const char* const kLogPath = "/dev/shmem/hudtach-app.log";
 const unsigned kOpenScreenEvent = 60;            // <focusEvent> whose target is kMainState
@@ -93,7 +94,7 @@ int readText(const char* path, char* buf, int cap) {
     if (fd < 0) return -1;
     int n = (int)read(fd, buf, (size_t)cap - 1);
     close(fd);
-    if (n < 0) n = 0;
+    if (n < 0) { buf[0] = 0; return -2; }
     buf[n] = 0;
     return n;
 }
@@ -123,7 +124,8 @@ void showLines(bmw::PluginApp* app, const char* text) {
 
 bool findServer() {
     static const char* const dirs[] = {"/var/opt/hmi/data/ID5/Plugins/HudTach", "/opt/hmi/ID5/data/rw/Plugins/HudTach",
-                                       "/opt/hmi/ID5/data/ro/Plugins/HudTach", "/fs/sda0/opt/hmi/ID5/data/rw/Plugins/HudTach", 0};
+                                       "/opt/hmi/ID5/data/ro/Plugins/HudTach",
+                                       "/fs/sda0/opt/hmi/ID5/data/rw/Plugins/HudTach", 0};
     for (int i = 0; dirs[i]; i++) {
         snprintf(g_server, sizeof g_server, "%s/hudtach-qnx", dirs[i]);
         if (access(g_server, F_OK) == 0) {
@@ -145,7 +147,10 @@ int serverPid() {                                // pid of a live server, 0 if n
 
 void showStatus(bmw::PluginApp* app) {
     char path[128], text[1024];
-    if (!g_server[0] && !findServer()) { showLines(app, "hudtach-qnx missing\nReinstall the HUD Tachometer plugin"); return; }
+    if (!g_server[0] && !findServer()) {
+        showLines(app, "hudtach-qnx missing\nReinstall the HUD Tachometer plugin");
+        return;
+    }
     statePath(path, sizeof path, "screen.txt");
     int n = readText(path, text, sizeof text);
     showLines(app, n > 0 && serverPid() ? text : "Starting...\n\n");
@@ -185,7 +190,8 @@ void onCdsValue(int prop, const bmw::BasicString<unsigned short>& value) {
     writeCds();
 }
 template <int P> bool onCds(void*, const bmw::BasicString<unsigned short>& value) { onCdsValue(P, value); return true; }
-bool (* const kCdsStubs[kCdsCount])(void*, const bmw::BasicString<unsigned short>&) = {&onCds<0>, &onCds<1>, &onCds<2>, &onCds<3>};
+bool (* const kCdsStubs[kCdsCount])(void*, const bmw::BasicString<unsigned short>&) =
+    {&onCds<0>, &onCds<1>, &onCds<2>, &onCds<3>};
 
 void cdsSubscribe(bmw::PluginApp* app) {
     if (g_cdsOn) return;
@@ -322,14 +328,18 @@ struct ht_layout g_layout;
 unsigned g_sliderLogs;                           // the first values only: the log stays small
 
 void readLayout() {
-    char text[256];
+    char text[HT_LAYOUT_BYTES];
     if (readText(kLayoutPath, text, sizeof text) < 0) text[0] = 0;
     ht_layout_parse(&g_layout, text);
 }
 
-bool saveLayout() {                               // whole file through a temp name: never half written
-    char text[256], tmp[96];
-    int n = ht_layout_format(&g_layout, text, sizeof text);
+bool saveLayout(const char* setting = 0) {
+    char old[HT_LAYOUT_BYTES], text[HT_LAYOUT_BYTES], tmp[96], fields[256];
+    int count = readText(kLayoutPath, old, sizeof old);
+    if (count == -1 && qm_errno == 2) old[0] = 0;  // ENOENT on first save
+    else if (count < 0 || count == (int)sizeof old - 1) return false;
+    if (!setting && ht_layout_format(&g_layout, fields, sizeof fields) < 0) return false;
+    int n = ht_merge(old, setting ? setting : fields, text, sizeof text - 1);
     if (n < 0) return false;
     mkdir(kLayoutDir, 0775);
     snprintf(tmp, sizeof tmp, "%s.tmp", kLayoutPath);
@@ -337,7 +347,11 @@ bool saveLayout() {                               // whole file through a temp n
     if (fd < 0) { alog("layout: cannot write %s, errno %d", tmp, qm_errno); return false; }
     bool ok = write(fd, text, (size_t)n) == n;
     close(fd);
-    if (!ok || rename(tmp, kLayoutPath) != 0) { alog("layout: save failed, errno %d", qm_errno); unlink(tmp); return false; }
+    if (!ok || rename(tmp, kLayoutPath) != 0) {
+        alog("layout: save failed, errno %d", qm_errno);
+        unlink(tmp);
+        return false;
+    }
     return true;
 }
 
@@ -398,7 +412,10 @@ void onSliderValue(unsigned i, const bmw::Parcel& args, bool press) {
     if (value < 0) value = 0;
     if (value > kSliders[i].max) value = kSliders[i].max;
     int offset = offsetOf(i, value);
-    if (g_sliderLogs < 40) { g_sliderLogs++; alog("slider %u %s %d -> %d", i, press ? "press" : "turn", reported, value); }
+    if (g_sliderLogs < 40) {
+        g_sliderLogs++;
+        alog("slider %u %s %d -> %d", i, press ? "press" : "turn", reported, value);
+    }
     setPreview((long)time(0) + kPreviewS);
     if (*layoutField(&g_layout, i) == offset) return;
     *layoutField(&g_layout, i) = offset;
@@ -447,27 +464,37 @@ bool onPositionFocus(void*, const bmw::Parcel&) {
 bool onInfoFocus(void*, const bmw::Parcel&) { setPreview(0); return true; }
 
 // ---- handlers -----------------------------------------------------------------------------------------------
-// The daemon looks for its switch file in the state folder about eight times a second.
-// Removes the file or, when there was none, creates it; true when it exists afterwards.
-bool flipSwitch(const char* name) {
-    char path[128];
-    statePath(path, sizeof path, name);
-    if (unlink(path) == 0) return false;
-    int fd = open(path, O_WRONLY | O_CREAT, 0666);
-    if (fd >= 0) close(fd);
+bool sportOnly() {
+    char path[260], text[HT_LAYOUT_BYTES];
+    snprintf(path, sizeof path, "%s/hudtach.conf", g_dir);
+    int sport = readText(path, text, 2048) > 0 ? ht_option(text, "show", "sport", "always", 1) : 1;   // default: Sport only
+    if (readText(kLayoutPath, text, sizeof text) <= 0) return sport;
+    return ht_option(text, "show", "sport", "always", sport);
+}
+
+void showMode(bmw::PluginApp* app) {
+    app->updateModel(kShowModel, sportOnly() ? "Show: Sport only" : "Show: always");
+}
+
+bool onShow(void*, const bmw::Parcel&) {
+    if (!g_live) return true;
+    if (saveLayout(sportOnly() ? "show=always\n" : "show=sport\n")) showMode(g_live);
+    else g_live->updateModel(kShowModel, "Show: save failed");
     return true;
 }
-// Tachometer on / off: the file "off".
+
 bool onToggle(void*, const bmw::Parcel&) {
     if (!g_live) return true;
-    alog(flipSwitch("off") ? "tachometer off" : "tachometer on");
+    char text[HT_LAYOUT_BYTES];
+    bool enabled = readText(kLayoutPath, text, sizeof text) <= 0 || ht_option(text, "enabled", "1", "0", 1);
+    if (!saveLayout(enabled ? "enabled=0\n" : "enabled=1\n")) alog("tachometer: save failed");
     ensureServer();
     startPolling(g_live);
     return true;
 }
 bool onMainFocus(void*, const bmw::Parcel&) {
     setPreview(0);                               // back from Position on the HUD: the sample frame goes
-    if (g_live) { ensureServer(); g_shown[0] = 0; showStatus(g_live); startPolling(g_live); }
+    if (g_live) { ensureServer(); showMode(g_live); g_shown[0] = 0; showStatus(g_live); startPolling(g_live); }
     return true;
 }
 
@@ -480,6 +507,7 @@ void addAction(bmw::PluginApp* self, unsigned id, bool (*stub)(void*, const bmw:
 
 bool appOnInit(bmw::PluginApp* self) {
     g_live = self;
+    addAction(self, kActShow, &onShow);
     addAction(self, kActToggle, &onToggle);
     addAction(self, kActLook, &onLook);
     bmw::ActionDelegate f;
@@ -503,6 +531,7 @@ bool appOnInit(bmw::PluginApp* self) {
     addAction(self, kActReset, &onReset);
     bool ok = self->onInit();
     findServer();
+    showMode(self);
     self->updateModel(kVersionModel, "HudTach " HT_APP_VERSION);
     showLines(self, g_server[0] ? "Starting...\n\n" : "hudtach-qnx missing\n\n");
     ensureServer();
