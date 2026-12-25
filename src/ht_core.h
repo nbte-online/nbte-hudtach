@@ -134,11 +134,24 @@ int ht_batch_frame(const struct ht_config *c, int buffer, int first, int lit, in
                    const char *rpm, char *out, int capacity);
 /* While a nav hint is on the HUD: a thin comb along the top of the twin picture, nothing else of ours; the plane
    (the hint's arrow) is left alone. HT_STRIP_TOP = the rows it takes, kept free by the hint.
-   yield = 1: the plane and the twin emptied first (our frame goes, the hint comes). from >= 0 and lit >= from with
+   yield = 1: the plane and the twin emptied first (our frame goes, the hint comes); yield = 2: only the twin, the
+   plane already holds the hint's arrow (nothing of ours was on the HUD: started during the hint). from >= 0 and lit >= from with
    the same shift: only the new teeth are added (nothing erased, no blink). */
 #define HT_STRIP_TOP 10
 int ht_batch_strip(const struct ht_config *c, int yield, int from, int lit, int shift, char *out, int capacity);
 int ht_batch_strip_clear(char *out, int capacity);                /* the strip gone, the hint stays */
+
+/* What the screen says about the display. A frame handed to hudsend proves nothing: on a car without that display
+   hudsend waits HT_LINK_SETUP_S for it and ends with status 3. A session that outlives the wait has the display. */
+#define HT_LINK_SETUP_S 10            /* hudsend -t */
+struct ht_link {
+    long started;                     /* unix time of the running session, 0 = none was started */
+    int up, status;                   /* the display took a session; exit status of the last one that failed */
+};
+void ht_link_started(struct ht_link *link, long now);
+void ht_link_ended(struct ht_link *link, int status, long now);
+/* "waiting", "connecting", "ok", "no HUD on this car", ... for the display `name` ("HUD", "6WA", "Cluster"). */
+void ht_link_text(struct ht_link *link, long now, const char *name, char *out, size_t capacity);
 
 #ifdef __cplusplus
 }

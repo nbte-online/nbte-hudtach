@@ -17,6 +17,11 @@
  *       }
  *   }
  *
+ * Area mode (NBT-218, nbte_overlay_open_area): the way the stock browser shows its layer. The HMI stays visible and
+ * keeps its status bar (home icon, title, clock); our surface goes over it only below the top `top` HMI pixels.
+ * Show it while the app's plugin state has the focus and hide it when the focus goes (a popup, a notification,
+ * Back): nbte_overlay_set_visible is one LayerManagerControl call, the HMI's own popups then draw as usual.
+ *
  * Safety: open refuses unless 256 is on layer 0x80000000 and visible (the usual state). While shown, a restore file
  * in /dev/shmem holds the restore commands, and a guard process (the same program, spawned with
  * --nbte-overlay-guard PID FILE) runs them when the app's process ends in any way. With BDFS_SCREEN_LIB set (the
@@ -35,6 +40,9 @@ typedef struct {
     int surface, w, h, shown;
     char order[256];                      /* the layer's original render order, "256" or "256,300" */
     int hmi_visible;                      /* surface 256's original visibility */
+    int area_top;                         /* area mode: HMI pixels left to the HMI at the top; -1 = whole screen */
+    int visible;                          /* area mode: our surface currently visible */
+    int crop_top;                         /* area mode: rows at the top of our window LayerManager leaves out */
     int dst[4];                           /* 256's destination region on the screen (x y w h), ours goes there */
     char restore_path[96], self[160];
 } NbteOverlay;
@@ -42,6 +50,16 @@ typedef struct {
 /* 0 when the HMI stands the usual way (o is ready to show); -1 with a reason printed. Starts no guard yet. */
 int nbte_overlay_open(NbteOverlay *o, int surface, int w, int h, const char *self);
 int nbte_overlay_show(NbteOverlay *o);
+/* Area mode: as open, but the HMI stays shown and ours covers it below its top `top` pixels; w x h is our window,
+ * the HMI's width and its height less `top` (from nbte_overlay_hmi_geometry). Show once, then toggle with
+ * set_visible on focus; restore as usual. */
+int nbte_overlay_open_area(NbteOverlay *o, int surface, int w, int h, int top, const char *self);
+/* Area mode, before show: LayerManager shows our window from row `rows` down, so a program that draws its own header
+ * (the Browser engine) can give it a window `rows` taller and the header stays off screen. 0, or -1 outside area
+ * mode. */
+int nbte_overlay_crop_top(NbteOverlay *o, int rows);
+/* Area mode, after show: our surface on (1) or off (0); 0 when done or already so. */
+int nbte_overlay_set_visible(NbteOverlay *o, int visible);
 void nbte_overlay_restore(NbteOverlay *o);
 /* The HMI's own surface 256: its size (what the HMI draws, 1280x480 on some cars where the emulator has 1440x540)
  * and where LayerManager puts it on the screen. Draw a window of that size and it lands where the HMI was.

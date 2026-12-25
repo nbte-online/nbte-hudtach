@@ -41,7 +41,7 @@
 #include "hsfz.h"
 #include <stdarg.h>
 
-#define HT_VERSION "0.6.1"
+#define HT_VERSION "0.6.4"
 #define TICK_US 120000
 #define ENGINE_OFF_S 3               /* no rpm this long: hide */
 #define FRAME_TICKS 2                /* 6WB HUD: a frame at most every this many ticks (~4 a second) */
@@ -75,6 +75,8 @@ static volatile int g_stop;
 static int g_child = -1, g_pipe = -1;    /* the hudsend session */
 static long g_retry_at;
 static int g_shown;                      /* our frame is on the HUD (show batch sent in this session) */
+static int g_plane_ours;                 /* the HUD's pictures hold a frame of ours (any session): a nav hint that is
+                                            already drawn owns them otherwise, and the yield leaves them alone */
 static struct ht_bar g_shown_bar;
 static int g_shown_gear = -1;
 static char g_shown_rpm[8];             /* the rpm digits on the HUD at the last frame */
@@ -85,7 +87,8 @@ static unsigned long g_tick, g_frame_tick, g_rpm_tick;   /* when the last frame 
 static int g_yielded;                    /* the HUD is the hint's: 0 no, 1 nothing of ours, 2 our strip at the top */
 static int g_strip_shown = -1, g_strip_shift = -1;      /* the strip last sent (-1 = none on the HUD) */
 static unsigned long g_batches, g_restarts;
-static char g_result[64] = "starting";
+static char g_result[64];                /* why no session could be started; empty: g_link tells the state */
+static struct ht_link g_link;
 
 static int g_samples_fd = -1;
 static char g_samples_buffer[8192];
@@ -438,7 +441,10 @@ static int session_alive(void)
     if (g_child < 0)
         return 0;
     if (waitpid(g_child, &status, QM_WNOHANG) == g_child) {
-        log_line("hudsend ended (status %d)", (status & 0x7F) ? -1 : (status >> 8) & 0xFF);
+        status = (status & 0x7F) ? -1 : (status >> 8) & 0xFF;
+        log_line("hudsend ended (status %d)", status);
+        ht_link_ended(&g_link, status, (long)time(0));
+        g_shown = 0;                         /* a new session: draw everything again */
         g_child = -1;
         close(g_pipe);
         g_pipe = -1;
@@ -459,6 +465,7 @@ static void end_session(void)
         usleep(100000);
     if (i == 50)
         kill(g_child, SIGNAL_TERMINATE);
+    ht_link_ended(&g_link, 0, (long)time(0));
     g_child = -1;
 }
 #else
@@ -482,7 +489,7 @@ static int send_line(const char *line)
         return 1;
     }
     if (!session_alive()) {
-        g_shown = 0;                         /* a new session: draw everything again */
+        g_shown = 0;
         if ((long)time(0) < g_retry_at)
             return 0;
         if (start_session() < 0) {
@@ -491,15 +498,17 @@ static int send_line(const char *line)
             return 0;
         }
         g_restarts++;
+        ht_link_started(&g_link, (long)time(0));
         log_line("hudsend session started (pid %d)", g_child);
     }
     if (write(g_pipe, line, n) != (ssize_t)n || write(g_pipe, "\n", 1) != 1) {
-        snprintf(g_result, sizeof g_result, "hudsend stopped reading");
+        if (session_alive())                 /* else its exit status tells more */
+            snprintf(g_result, sizeof g_result, "hudsend stopped reading");
         g_retry_at = (long)time(0) + RETRY_S;
         return 0;
     }
     g_batches++;
-    snprintf(g_result, sizeof g_result, "ok");
+    g_result[0] = 0;
     return 1;
 }
 
@@ -511,6 +520,7 @@ static void draw_text(int show, int rpm, int gear)
     if (!show) {
         if (g_shown && ht_batch_text_hide(line, sizeof line) > 0 && send_line(line)) {
             g_shown = 0;
+            g_plane_ours = 0;
             end_session();                   /* a fresh session at the next frame: a HUD that restarted gets it all */
         }
         return;
@@ -544,6 +554,7 @@ static void draw_text(int show, int rpm, int gear)
     if (!at || !send_line(line))
         return;
     g_shown = 1;
+    g_plane_ours = 1;
     g_shown_segments = segments;
     g_shown_shift = shift;
     snprintf(g_shown_text, sizeof g_shown_text, "%s", both);
@@ -570,6 +581,7 @@ static void draw_double(int show, int rpm, int gear)
     if (!show) {
         if (g_shown && ht_batch_text_hide(line, sizeof line) > 0 && send_line(line)) {
             g_shown = 0;
+            g_plane_ours = 0;
             end_session();
         }
         return;
@@ -598,6 +610,7 @@ static void draw_double(int show, int rpm, int gear)
     g_buffer = !g_buffer;
     g_frame_tick = g_tick;
     g_shown = 1;
+    g_plane_ours = 1;
     g_shown_segments = segments;
     g_shown_shift = shift;
     snprintf(g_shown_text, sizeof g_shown_text, "%s", both);
@@ -618,6 +631,7 @@ static void draw(int show, const struct ht_bar *bar, int gear, int rpm)
     if (!show) {
         if (g_shown && ht_batch_hide(line, sizeof line) > 0 && send_line(line)) {
             g_shown = 0;
+            g_plane_ours = 0;
             end_session();
         }
         return;
@@ -655,14 +669,30 @@ static void draw(int show, const struct ht_bar *bar, int gear, int rpm)
     if (!at || !send_line(line))
         return;
     g_shown = 1;
+    g_plane_ours = 1;
     g_shown_bar = *bar;
     g_shown_gear = gear;
     snprintf(g_shown_rpm, sizeof g_shown_rpm, "%s", unit);
 }
 
+/* The line about the display: whether it takes our frames, and how many went out. */
+static void display_line(char *out, size_t capacity)
+{
+    const char *name = ht_instance ? "HUD" : ht_text_mode ? "6WA" : "Cluster";
+    char state[64];
+    session_alive();                         /* a session that has ended says why */
+    ht_link_text(&g_link, (long)time(0), name, state, sizeof state);
+    if (g_result[0])
+        snprintf(out, capacity, "%s: %s", name, g_result);
+    else if (g_sink[0] || !strcmp(state, "ok"))
+        snprintf(out, capacity, "%s: ok, %lu frames", name, g_batches);
+    else
+        snprintf(out, capacity, "%s: %s", name, state);
+}
+
 static void write_screen(int have, int rpm, int kph, int gear, int enabled, int busy)
 {
-    char text[400], path[200];
+    char text[400], path[200], display[96];
     if (!enabled)
         snprintf(text, sizeof text, "Nothing on the HUD\n");
     else if (busy)
@@ -675,7 +705,7 @@ static void write_screen(int have, int rpm, int kph, int gear, int enabled, int 
         char cds[200];
         path_in_state(cds, sizeof cds, "cds");
         snprintf(text, sizeof text, "%s\n", g_samples[0] || g_gateway[0] || access(cds, 0) == 0
-                 ? "Engine off / no data" : "No car data from iDrive yet - restart iDrive");
+                 ? "Engine off / no data" : "No car data yet - restart iDrive");
     }
     else {
         char shown[12] = "-", unused[12];
@@ -684,8 +714,8 @@ static void write_screen(int have, int rpm, int kph, int gear, int enabled, int 
         snprintf(text, sizeof text, "%d rpm  %d km/h  gear %s  (%s)\n", rpm, kph < 0 ? 0 : kph,
                  shown[0] ? shown : "-", g_source);
     }
-    snprintf(text + strlen(text), sizeof text - strlen(text), "%s: %s, %lu frames\nTachometer: %s\n",
-             ht_text_mode ? "6WA texts" : ht_instance ? "HUD" : "Cluster", g_result, g_batches,
+    display_line(display, sizeof display);
+    snprintf(text + strlen(text), sizeof text - strlen(text), "%s\nTachometer: %s\n", display,
              enabled ? "on" : "off");     /* the third line is the button's label (T41) */
     path_in_state(path, sizeof path, "screen.txt");
     write_whole(path, text);
@@ -796,7 +826,8 @@ static void yield_to_hint(int strip, int show, int rpm)
     if (strip) {
         g_strip_shown = ht_segments_for(&g_config, rpm);
         g_strip_shift = rpm >= g_config.shift;
-        n = ht_batch_strip(&g_config, 1, -1, g_strip_shown, g_strip_shift, line, (int)sizeof line);
+        n = ht_batch_strip(&g_config, g_plane_ours ? 1 : 2, -1, g_strip_shown, g_strip_shift, line,
+                           (int)sizeof line);
     } else if (g_shown) {
         n = ht_text_mode ? ht_batch_text_hide(line, sizeof line) : ht_batch_hide(line, sizeof line);
     }
@@ -804,6 +835,7 @@ static void yield_to_hint(int strip, int show, int rpm)
         send_line(line);
     end_session();
     g_shown = 0;
+    g_plane_ours = 0;
     g_yielded = strip ? 2 : 1;
     if (!strip)
         g_strip_shown = -1;
@@ -889,7 +921,6 @@ static void start_tach(void)
     log_line("hudtach " HT_VERSION " start: gateway %s, max %d red %d shift %d, %d gears%s", g_gateway[0] ? g_gateway
              : "(none)", g_config.max_rpm, g_config.redline, g_config.shift, g_config.gears,
              g_sink[0] ? " (sink)" : "");
-    snprintf(g_result, sizeof g_result, "waiting for engine data");
     write_screen(0, 0, 0, 0, g_enabled, 0);
     write_yielded(0);                        /* left over from a run that did not end cleanly */
 }

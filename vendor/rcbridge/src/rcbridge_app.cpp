@@ -16,7 +16,7 @@
 #include "bmw_pluginapp.hpp"
 #include "nbte_apps.hpp"
 
-#define RCB_APP_VERSION "0.1.4"
+#define RCB_APP_VERSION "0.1.6"
 
 namespace {
 
@@ -209,6 +209,7 @@ void addAction(bmw::PluginApp* self, unsigned id, bool (*stub)(void*, const bmw:
 
 bool appOnInit(bmw::PluginApp* self) {
     g_live = self;
+    g_polling = false;                           // a hot reload keeps the statics, not the posted poll
     addAction(self, kActStart, &onStart);
     addAction(self, kActStop, &onStop);
     addAction(self, kActRefresh, &onRefresh);

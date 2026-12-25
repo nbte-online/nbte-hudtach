@@ -1,0 +1,1 @@
+{"review": [["python3", "tools/screen_review.py", "--check", "../../docs/img/hudtach-screen-0.6.4.png", "--ignore", "1:190,90,1000,165"]]}

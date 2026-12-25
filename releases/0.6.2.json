@@ -1,0 +1,15 @@
+{
+  "name": "HudTach",
+  "version": "0.6.2",
+  "sha256": "e0da06cc497943bdef308051920de5ee896b7089bee6a6d248e6ac74465d85f3",
+  "bytes": 133648,
+  "files": 7,
+  "released": "2026-12-21",
+  "notes": [
+    "A tachometer started while a CarPlay hint is on the HUD adds only its rpm strip and no longer erases the arrow"
+  ],
+  "requires": [
+    "apps-menu"
+  ],
+  "commit": "2015500c7f23aacd6e4f34e074b491d2584e8013"
+}

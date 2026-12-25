@@ -28,7 +28,7 @@
 #include "nbte_drive_cds.hpp"
 #include "ht_core.h"
 
-#define HT_APP_VERSION "0.6.1"
+#define HT_APP_VERSION "0.6.4"
 
 namespace {
 
@@ -507,6 +507,7 @@ void addAction(bmw::PluginApp* self, unsigned id, bool (*stub)(void*, const bmw:
 
 bool appOnInit(bmw::PluginApp* self) {
     g_live = self;
+    g_polling = false;                           // a hot reload keeps the statics, not the posted poll
     addAction(self, kActShow, &onShow);
     addAction(self, kActToggle, &onToggle);
     addAction(self, kActLook, &onLook);

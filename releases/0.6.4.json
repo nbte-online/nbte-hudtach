@@ -1,0 +1,16 @@
+{
+  "name": "HudTach",
+  "version": "0.6.4",
+  "sha256": "be63cf393e7c147d7fb356017afb684538a9803e4ed26741ca49709e723115dc",
+  "bytes": 135787,
+  "files": 7,
+  "released": "2026-12-25",
+  "notes": [
+    "Says ok only when the display took the picture, and tells when the car has no HUD",
+    "The 'no car data' line fits the screen"
+  ],
+  "requires": [
+    "apps-menu"
+  ],
+  "commit": "07f246a3628239adc5b734056680eda19830d2e9"
+}

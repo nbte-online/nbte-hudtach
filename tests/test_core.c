@@ -229,14 +229,48 @@ static void test_double_buffer(void)
     /* the strip: yield empties both, then only adds teeth while the rpm climbs */
     assert(ht_batch_strip(&c, 1, -1, 3, 0, line, sizeof line) > 0);
     assert(!strncmp(line, "2:220:0020 ", 11) && strstr(line, "2:220:001f"));
+    /* started during a hint: the arrow already in the plane stays */
+    assert(ht_batch_strip(&c, 2, -1, 3, 0, line, sizeof line) > 0);
+    assert(!strstr(line, "2:220:0020") && !strncmp(line, "2:219:001f00 2:220:001f ", 24));
     assert(ht_batch_strip(&c, 0, 3, 5, 0, line, sizeof line) > 0);
     assert(!strstr(line, "2:220:") && count_messages(line) == 1 + 2);      /* colour + two teeth */
     assert(ht_batch_strip(&c, 0, 5, 2, 0, line, sizeof line) > 0 && strstr(line, "2:220:001f"));   /* down: redrawn */
     assert(ht_batch_strip_clear(line, sizeof line) > 0 && !strcmp(line, "2:220:001f"));
 }
 
+static void test_link(void)
+{
+    struct ht_link link = { 0, 0, 0 };
+    char text[64];
+    ht_link_text(&link, 100, "HUD", text, sizeof text);
+    assert(!strcmp(text, "waiting"));
+    ht_link_started(&link, 100);
+    ht_link_text(&link, 105, "HUD", text, sizeof text);
+    assert(!strcmp(text, "connecting"));             /* frames go out, nothing has confirmed the display yet */
+    ht_link_ended(&link, 3, 110);
+    ht_link_text(&link, 111, "HUD", text, sizeof text);
+    assert(!strcmp(text, "no HUD on this car"));
+    ht_link_started(&link, 113);                     /* tried again: the text does not flicker */
+    ht_link_text(&link, 114, "HUD", text, sizeof text);
+    assert(!strcmp(text, "no HUD on this car"));
+    ht_link_text(&link, 130, "HUD", text, sizeof text);
+    assert(!strcmp(text, "ok"));                     /* the cluster came up late */
+    ht_link_ended(&link, 0, 200);                    /* handed over to a nav hint */
+    ht_link_started(&link, 210);
+    ht_link_text(&link, 211, "HUD", text, sizeof text);
+    assert(!strcmp(text, "ok"));
+    ht_link_ended(&link, 3, 230);                    /* it stopped answering */
+    ht_link_started(&link, 233);
+    ht_link_text(&link, 234, "HUD", text, sizeof text);
+    assert(!strcmp(text, "connecting"));
+    ht_link_ended(&link, 2, 235);
+    ht_link_text(&link, 236, "HUD", text, sizeof text);
+    assert(!strcmp(text, "hudsend failed (2)"));
+}
+
 int main(void)
 {
+    test_link();
     test_owner_settings();
     test_layout();
     test_positions();

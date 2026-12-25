@@ -1,6 +1,7 @@
 /* nbte_overlay.c - see nbte_overlay.h. Runs LayerManagerControl through system(): a renderer process, not HmiMain3D. */
 #include "nbte_overlay.h"
 #include "qnxmini.h"
+#include "nbte_screen_library.h"
 
 #ifndef QNX_TARGET
 #include <sys/wait.h>
@@ -103,11 +104,28 @@ int nbte_overlay_has_surface(const char *text, int surface) {
     return strstr(text, head) != 0 && !strstr(text, "not found");
 }
 
+/* area mode: where ours goes, the HMI's region less its top `area_top` pixels scaled to the screen */
+static void area_region(const NbteOverlay *o, int r[4]) {
+    int hmi_h = o->h + o->area_top;
+    r[0] = o->dst[0], r[1] = o->dst[1], r[2] = o->dst[2], r[3] = o->dst[3];
+    if (r[2] <= 0 || r[3] <= 0) r[0] = 0, r[1] = 0, r[2] = o->w, r[3] = hmi_h;
+    int cut = hmi_h > 0 ? o->area_top * r[3] / hmi_h : 0;
+    r[1] += cut, r[3] -= cut;
+}
+
 int nbte_overlay_commands(const NbteOverlay *o, int show, char *out, int cap) {
     int id = o->surface, k;
     int dx = 0, dy = 0, dw = o->w, dh = o->h;
     if (o->dst[2] > 0 && o->dst[3] > 0) dx = o->dst[0], dy = o->dst[1], dw = o->dst[2], dh = o->dst[3];
-    if (show)
+    if (show && o->area_top >= 0) {
+        int r[4];
+        area_region(o, r);
+        k = snprintf(out, (size_t)cap,
+                     "set surface %d source region 0 %d %d %d\nset surface %d destination region %d %d %d %d\n"
+                     "set surface %d opacity 1.0\nset layer %s render order %s,%d\nset surface %d visibility 1\n",
+                     id, o->crop_top, o->w, o->h, id, r[0], r[1], r[2], r[3], id, NBTE_OVERLAY_LAYER, o->order, id,
+                     id);
+    } else if (show)
         k = snprintf(out, (size_t)cap,
                      "set surface %d source region 0 0 %d %d\nset surface %d destination region %d %d %d %d\n"
                      "set surface %d opacity 1.0\nset layer %s render order %d\nset surface %d visibility 0\n"
@@ -136,11 +154,11 @@ int nbte_overlay_open(NbteOverlay *o, int surface, int w, int h, const char *sel
     static char text[LMC_OUT_MAX];
     char args[64];
     memset(o, 0, sizeof *o);
-    o->surface = surface; o->w = w; o->h = h;
+    o->surface = surface; o->w = w; o->h = h; o->area_top = -1;
     snprintf(o->self, sizeof o->self, "%s", self ? self : "");
     snprintf(o->restore_path, sizeof o->restore_path, "/dev/shmem/nbte-overlay-%d.restore", surface);
-    const char *wrapper = getenv("BDFS_SCREEN_LIB");
-    if (wrapper && *wrapper) {
+    const char *wrapper = nbte_screen_library();
+    if (wrapper) {
         printf("nbte_overlay: %s shows the window itself (emulator): LayerManager left alone\n", wrapper);
         return -1;
     }
@@ -156,6 +174,31 @@ int nbte_overlay_open(NbteOverlay *o, int surface, int w, int h, const char *sel
                NBTE_OVERLAY_LAYER, o->order, o->hmi_visible);
         return -1;
     }
+    return 0;
+}
+
+int nbte_overlay_open_area(NbteOverlay *o, int surface, int w, int h, int top, const char *self) {
+    if (top < 0 || top >= 1080) return -1;
+    int r = nbte_overlay_open(o, surface, w, h, self);
+    o->area_top = top;
+    return r;
+}
+
+int nbte_overlay_crop_top(NbteOverlay *o, int rows) {
+    if (o->area_top < 0 || rows < 0 || rows > 1080) return -1;
+    o->crop_top = rows;
+    return 0;
+}
+
+int nbte_overlay_set_visible(NbteOverlay *o, int visible) {
+    char lines[64], line[512];
+    if (!o->shown || o->area_top < 0) return -1;
+    visible = visible != 0;
+    if (o->visible == visible) return 0;
+    snprintf(lines, sizeof lines, "set surface %d visibility %d\n", o->surface, visible);
+    if (shell_line(lines, line, sizeof line)) return -1;
+    system(line);
+    o->visible = visible;
     return 0;
 }
 
@@ -220,7 +263,9 @@ int nbte_overlay_show(NbteOverlay *o) {
     if (nbte_overlay_commands(o, 1, lines, sizeof lines) || shell_line(lines, line, sizeof line)) return -1;
     system(line);
     o->shown = 1;
-    printf("nbte_overlay: surface %d shown, HMI hidden\n", o->surface);
+    o->visible = 1;
+    printf(o->area_top >= 0 ? "nbte_overlay: surface %d shown over the HMI's area\n"
+                            : "nbte_overlay: surface %d shown, HMI hidden\n", o->surface);
     return 0;
 }
 

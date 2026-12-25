@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """screen_review - the RCBridge screen in the emulator on one picture: stopped, started, its Status page, stopped again.
 
-Emulator only. The screen is reached through the menus (the app has no idle poll to open it itself), so the path
-below is by position: English HMI and the plugin set of this repository. Start only opens the ELM327 port in the
+Emulator only. UiLab opens the screen by the plugin name. Start only opens the ELM327 port in the
 guest; the review stops the adapter again.
 
   screen_review.py                 the sheet in work/rcbridge-screen.png
@@ -18,7 +17,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 from nbte.emu import screens                                                # noqa: E402
 
-OBD_ADAPTER = ("m", 4, 5, 3)               # main menu > My Vehicle > Apps > OBD Adapter
+OBD_ADAPTER = ("app", "RCBridge")
 PAGES = [
     ("stopped", OBD_ADAPTER, (screens.TOP,)),
     ("after Start", None, ("key:ret",)),                                    # Start is the first row

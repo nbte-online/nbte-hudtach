@@ -122,7 +122,7 @@ class Daemon(unittest.TestCase):
         self.assertTrue(all(i == 2 for i, _, _ in words(lines[0])))
         comb = polygons(lines[0], 0x1F)
         self.assertEqual(min(r[0] for r in comb), 10)                                # the comb from x 10
-        self.assertIn("6WA texts", screen)                                          # the 6WA picture code
+        self.assertIn("HUD: ok", screen)
 
     def visibility(self, line):
         return [(int.from_bytes(d[:2], "big"), d[2]) for _, f, d in words(line) if f == hudterm.SET_VISIBILITY]
@@ -187,8 +187,9 @@ class Daemon(unittest.TestCase):
                 self.assertIn("Tachometer: off", screen)
 
     def test_nav_hint_keeps_a_strip_at_the_top(self):
-        # PlayNav's claim "share": our frame goes, a thin comb stays along the top of the twin picture; the plane
-        # (the hint's arrow) is emptied once and never drawn on; "yielded" tells PlayNav how many rows we keep
+        # PlayNav's claim "share" from the start (the tachometer starts during a hint): a thin comb along the top of
+        # the twin picture; the plane already holds the hint's arrow, so it is neither emptied nor drawn on;
+        # "yielded" tells PlayNav how many rows we keep
         nav = tempfile.mkdtemp(dir=BIN["dir"])
         with open(os.path.join(nav, "hud"), "w") as f:
             f.write("share\n")
@@ -196,9 +197,11 @@ class Daemon(unittest.TestCase):
                                    "style=comb\nnav=%s\n" % nav)
         self.assertTrue(lines)
         first = words(lines[0])
-        self.assertEqual((first[0][1], int.from_bytes(first[0][2][:2], "big")), (hudterm.REMOVE_ALL_ITEMS, 0x20))
+        self.assertEqual(int.from_bytes(first[0][2][:2], "big"), 0x1F)
         for line in lines:
             self.assertEqual(polygons(line, 0x20), [])                               # the arrow's plane: never ours
+            self.assertNotIn((hudterm.REMOVE_ALL_ITEMS, 0x20),
+                             [(f, int.from_bytes(d[:2], "big")) for _, f, d in words(line)])   # nor emptied
             for r in polygons(line, 0x1F):
                 self.assertLessEqual(r[3], 9)                                        # the top 10 rows only
         self.assertGreater(len(lines), 1)                                            # 3000 -> 5000: teeth added

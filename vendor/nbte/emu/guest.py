@@ -9,9 +9,11 @@ work/profiles/f32-id6-light-sipc.json. Uses the stock root password of the emula
 installer, not this module. /dev/shmem has no rename, so uploads go through rm + cat (not .part + mv).
 """
 import os
+import socket
 import subprocess
 import sys
 import tempfile
+import time
 
 from nbte.emu import qmp, runs
 
@@ -61,10 +63,27 @@ def upload(local, remote):
         raise RuntimeError(f"upload of {local} to {remote} failed ({result.returncode})")
 
 
+# The guest's SPI drivers: without SPI hardware they spin and starve everything else, the network first of all
+SPI_SPINNERS = ("dev-spi-omap543x", "devf-spi")
+
+
+def free_console():
+    """Ctrl-C on the serial console: a command cut in the middle leaves the shell waiting for a closing quote.
+
+    Everything sent after that is swallowed as text, so the network can be neither started nor repaired."""
+    with socket.socket(socket.AF_UNIX) as console:
+        console.connect(str(runs.SERIAL_SOCKET))
+        console.sendall(b"\x03\r\n")
+        time.sleep(0.5)
+
+
 def enable():
     """Start the guest's inetd on the isolated stack and forward host 127.0.0.1:SSH_PORT to its sshd."""
     shell = runs.BIMMULATOR / "tools/guest-shell.py"
+    free_console()
     subprocess.run([sys.executable, str(shell), "--sock", str(runs.SERIAL_SOCKET),
+                    # before the network: with both CPUs taken it loses its adapter while starting
+                    "slay -9 -f %s >/dev/null 2>&1; true" % " ".join(SPI_SPINNERS),
                     # sshd needs /dev/random; "[i]netd" keeps grep from finding itself in the process list
                     "[ -e /dev/random ] || random -t & "
                     "pidin ar | grep -q '[i]netd' || SOCK=/idrive inetd & echo started"], check=True)

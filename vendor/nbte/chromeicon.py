@@ -6,7 +6,6 @@ as a round tube (light from the upper left, a small highlight), the inside gets 
 Pure stdlib.
 
     picture_png("apps")                  PNG bytes of a 200 x 200 tile picture for an <imageIdModel> or a pad cell
-    picture_png("apps", swap_rb=True)    for the HMI plugin image path, which shows red and blue exchanged
     NAMES                                the pictures this module draws
 
 Our own drawings, not BMW artwork.
@@ -125,12 +124,10 @@ def render(name, size=SIZE):
     return rows
 
 
-def picture_png(name, size=SIZE, swap_rb=False):
+def picture_png(name, size=SIZE):
     """PNG bytes of the named picture on transparent background."""
     pixels = bytearray()
     for row in render(name, size):
         for r, g, b, a in row:
-            if swap_rb:
-                r, b = b, r
             pixels.extend((int(r + 0.5), int(g + 0.5), int(b + 0.5), int(a * 255 + 0.5)))
     return png.encode(size, size, bytes(pixels), mode="rgba")

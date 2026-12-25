@@ -4,9 +4,13 @@
 ![The sample frame on the head-up display: gear 3, 5.7 thousand rpm, the comb](hud-frame.png)
 ![Position on the HUD](screenshot.png)
 
-Status: **0.2.0, works in the emulator** (a real head-unit image). Not yet run on a car.
-
 Українською: [README.uk.md](README.uk.md).
+
+## Status (2026-12-20)
+
+- Works on the car (2026-12-10, 0.4.x, 6WA cluster with HUD): the 10-segment rpm bar, the gear or selector and
+  the rpm in thousands. In S and manual mode this car reports the same gear data as in D, so the HUD shows P R N D.
+- Not yet on the car: the "bar only" position screen and the Sport-only default (0.6.x).
 
 ## What's on the HUD
 
@@ -51,6 +55,7 @@ head-unit CDS (Car Data Service) --plugin subscribes--> /dev/shmem/hudtach/cds "
   stays along the top of the picture, right of the distance text, and the arrow is drawn smaller below it; otherwise
   the tachometer hides. Before PlayNav draws it waits (up to 2 s) for `/dev/shmem/hudtach/yielded` (rows kept, `10`
   or `0`): written once everything the tachometer sent has reached the HUD. After the hint the whole frame comes back.
+  A tachometer that starts while a hint is already on the HUD (0.6.2) adds only its comb: the arrow stays.
 - Each hide ends the hudsend session, so the next frame starts a fresh one (a HUD that restarted gets everything).
 - Nothing is written to the car except HUDTerminal messages; the coding is not touched.
 
@@ -90,3 +95,7 @@ State in `/dev/shmem/hudtach/` (RAM): `cds` (written by the plugin), `screen.txt
 python3 ../../tools/test.py HudTach
 python3 ../../tools/dev.py HudTach   # into the emulator
 ```
+
+## Contact
+
+Questions, ideas, bug reports: info@nbte.online. Install the apps on your car: [nbte.online](https://nbte.online).

@@ -828,7 +828,8 @@ int ht_batch_strip(const struct ht_config *c, int yield, int from, int lit, int 
     int pass, i, red_from = shift ? 0 : (int)((long)c->redline * HT_SEGMENTS / c->max_rpm);
     out[0] = 0;
     if (yield) {
-        put_remove(&l, H_PLANE);
+        if (yield == 1)                                 /* our frame in the plane: it goes */
+            put_remove(&l, H_PLANE);
         put_handle_byte(&l, LINE_WIDTH, H_TWIN, 0);
     }
     if (yield || from < 0 || lit < from) {
@@ -909,4 +910,40 @@ int ht_gear_steady(struct ht_gear_hold *h, int gear, int hold)
 int ht_cds_gear(int code)
 {
     return code >= 5 && code <= 12 ? code - 4 : 0;
+}
+
+static void link_check(struct ht_link *link, long now)
+{
+    if (link->started && now - link->started > HT_LINK_SETUP_S + 1) {
+        link->up = 1;
+        link->status = 0;
+    }
+}
+
+void ht_link_started(struct ht_link *link, long now)
+{
+    link->started = now;
+}
+
+void ht_link_ended(struct ht_link *link, int status, long now)
+{
+    link_check(link, now);
+    link->started = 0;
+    if (link->up && status)
+        link->up = 0;                /* it was there a moment ago: the next session tells whether it still is */
+    else if (status)
+        link->status = status;
+}
+
+void ht_link_text(struct ht_link *link, long now, const char *name, char *out, size_t capacity)
+{
+    link_check(link, now);
+    if (link->up)
+        snprintf(out, capacity, "ok");
+    else if (link->status == 3)
+        snprintf(out, capacity, "no %s on this car", name);
+    else if (link->status)
+        snprintf(out, capacity, "hudsend failed (%d)", link->status);
+    else
+        snprintf(out, capacity, link->started ? "connecting" : "waiting");
 }

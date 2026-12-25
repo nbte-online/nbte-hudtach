@@ -1,0 +1,15 @@
+{
+  "name": "HudTach",
+  "version": "0.6.3",
+  "sha256": "5089c06b8087d2de34ac979c0a758801730b75f8d9e98923d00590236fabd92a",
+  "bytes": 134335,
+  "files": 7,
+  "released": "2026-12-23",
+  "notes": [
+    "Keeps working after the head unit's network restarts"
+  ],
+  "requires": [
+    "apps-menu"
+  ],
+  "commit": "f4bb7d1e583457bc7ce121856de95331c18b4309"
+}

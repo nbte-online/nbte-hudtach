@@ -1,6 +1,7 @@
 /* nbte_screen.c - see nbte_screen.h. QNX only (needs libscreen at run time). */
 #include "nbte_screen.h"
 #include "qnxmini.h"
+#include "nbte_screen_library.h"
 
 enum {
     PROP_BUFFER_SIZE = 5, PROP_FORMAT = 14, PROP_ID_STRING = 20, PROP_RENDER_BUFFERS = 37, PROP_SIZE = 40, PROP_STRIDE = 44,
@@ -18,8 +19,8 @@ int nbte_screen_display_size(int *w, int *h) {
     int (*context_iv)(void *, int, int *);
     int (*context_pv)(void *, int, void **);
     int (*display_iv)(void *, int, int *);
-    const char *path = getenv("BDFS_SCREEN_LIB");
-    void *lib = dlopen(path && *path ? path : "libscreen.so.1", QM_RTLD_NOW), *context = 0, *displays[4];
+    const char *path = nbte_screen_library();
+    void *lib = dlopen(path ? path : "libscreen.so.1", QM_RTLD_NOW), *context = 0, *displays[4];
     if (!lib) lib = dlopen("/usr/lib/libscreen.so.1", QM_RTLD_NOW);
     if (!lib) return -1;
     *(void **)&create_context = dlsym(lib, "screen_create_context");
@@ -56,8 +57,8 @@ int nbte_screen_open_as(NbteScreen *s, int w, int h, int x, int y, int surface) 
     int (*get_buffer_pv)(void *, int, void **);
     int (*get_buffer_iv)(void *, int, int *);
     memset(s, 0, sizeof *s);
-    const char *path = getenv("BDFS_SCREEN_LIB");
-    void *lib = dlopen(path && *path ? path : "libscreen.so.1", QM_RTLD_NOW);
+    const char *path = nbte_screen_library();
+    void *lib = dlopen(path ? path : "libscreen.so.1", QM_RTLD_NOW);
     if (!lib) lib = dlopen("/usr/lib/libscreen.so.1", QM_RTLD_NOW);
     if (!lib) { printf("nbte_screen: no libscreen\n"); return -1; }
 #define SYM(var, name) if (!(*(void **)&var = dlsym(lib, name))) { printf("nbte_screen: no %s\n", name); return -1; }
