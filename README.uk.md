@@ -81,6 +81,10 @@ Sport only діє і на смужку під час навігаційної п
 
 Стан у `/dev/shmem/hudtach/` (RAM): `cds` (пише плагін), `screen.txt`, `hudtach.log`, `hudtach.pid`.
 
+Процесор (0.6.5): коли роботи немає, демон прокидається раз на 500 мс, а не з робочим темпом. Власник може змінити або
+вимкнути це в `/var/opt/nbte/power.conf` (`hudtach.background=full`):
+[background-load.uk.md](https://github.com/nbte-online/nbte-sdk/blob/main/docs/background-load.uk.md).
+
 ## Відкрито
 
 - Режим «лише в Sport»: потрібен сигнал режиму їзди з авто, поки не знайдений — тахометр працює завжди, коли

@@ -19,9 +19,6 @@ not name stays as in the base. A bare colour file (amber.json: only "colours") i
 A colour instead of a file name ("icon.media": "#FFB000") is the unit's own picture in that colour: the installer
 paints the stock file, keeps its lightness and transparency, and no picture of the car maker is in the theme.
 
-"blink" names a second frame of some pictures by the same roles ("background.sky": "sky-b.png"): the Themes app shows
-the two in turn when the owner switches the lights on. The size of such a picture must belong to one role only.
-
 "marker" is the colour of the focus marker, its arrows and glow, and the progress bars; without it they stay stock.
 
 ROLES says what each role is on screen, the size of its picture and where the head unit keeps the file. The same tail
@@ -41,7 +38,6 @@ pictures are files next to the .theme. A line is a keyword and its values, separ
     colour   Highlighted_Active    #FFB000FF
     picture  assetDB/.../musik_.png    icons-media.png
     tint     assetDB/.../home.png      #FFB000FF
-    blink    amber--red.blink
 """
 import collections
 import io
@@ -52,15 +48,17 @@ import struct
 import tarfile
 import zlib
 
-from nbte import png, theme, theme_blink
+from nbte import png, theme
 
 THEME_FILE = "theme.json"
 PACK_FILE = "pictures.tar"
-KNOWN_KEYS = ("name", "version", "author", "about", "preview", "marker", "colours", "pictures", "blink",
-              "variants")
-VARIANT_KEYS = ("about", "preview", "marker", "colours", "pictures", "blink")
+KNOWN_KEYS = ("name", "version", "author", "about", "preview", "marker", "colours", "pictures", "variants")
+VARIANT_KEYS = ("about", "preview", "marker", "colours", "pictures")
 # A theme sits on a nearly full read-only partition next to the stock files, so its pictures stay small.
 MAX_PICTURE_BYTES = 256 * 1024
+# Both go into the tab-separated files of the head unit as they are.
+COLOUR_NAME = re.compile(r"[A-Za-z0-9_./-]{1,64}\Z")
+PICTURE_NAME = re.compile(r"[A-Za-z0-9_./ -]{1,96}\Z")
 # The scene files whose warm colours are the marker colour; apps/themes/src/themes.c has the same list.
 MARKER_SCENES = tuple("widgetasset/%s/scene.pbx" % name for name in (
     "cursor/Cursor", "cursor/CursorBG", "pad", "controller", "progressbar_volume_asset", "progressbar_player_asset",
@@ -106,7 +104,7 @@ ROLES = {
         "globe of the ConnectedDrive tile"),
     "picture.notifications": Role(
         (234, 225), True, "assetDB/Domains/Main/Asset_Pad_Mitteilungen/asset_pad_mitteilungen.png",
-        "picture of the Notifications tile; the number is drawn over it around x 100, y 127"),
+        "picture of the Notifications tile; the number is drawn over it around x 117, y 127"),
     "picture.cover": Role(
         (324, 324), True, "assetDB/Domains/Entertainment/DefaultCover/DefaultCover_Musicalnote/320x320_musicalnote.png",
         "cover of the Media tile when the source has none"),
@@ -198,18 +196,6 @@ def marker(package, variant=None):
     return layer.get("marker", package.get("marker"))
 
 
-def blinks(package, variant=None):
-    """The role -> second frame map of a theme with a variant laid over the base. A picture the variant replaces
-    without a second frame of its own does not blink: the frame of the base belongs to another picture."""
-    found = dict(package.get("blink") or {})
-    if variant is not None:
-        layer = package["variants"][variant]
-        for role in layer.get("pictures") or {}:
-            found.pop(role, None)
-        found.update(layer.get("blink") or {})
-    return found
-
-
 def picture_path(folder, name):
     """The file of a picture inside the theme folder; a name that leads out of the folder is an error."""
     root = os.path.realpath(folder)
@@ -243,6 +229,8 @@ def _picture_problems(folder, role, name):
         return ["unknown role %s (see: nbte theme roles)" % role]
     if not isinstance(name, str):
         return ["%s: the picture must be a file name or a colour" % role]
+    if not is_tint(name) and not PICTURE_NAME.match(name):
+        return ["%s: %r: only Latin letters, digits, space and . _ - in a file name" % (role, name)]
     if is_tint(name):
         if ROLES[role].shader or ROLES[role].mesh:
             return ["%s: only a file, the unit's own picture cannot be tinted" % role]
@@ -254,12 +242,15 @@ def _picture_problems(folder, role, name):
     try:
         with open(picture_path(folder, name), "rb") as handle:
             data = handle.read()
-        width, height, mode, _ = png.decode(data)
-    except (OSError, ValueError) as error:
+        size, want = png.size(data), ROLES[role]
+        if size != want.size:                       # not unpacked: a picture of any size may come from outside
+            return ["%s: %s is %dx%d, want %dx%d" % ((role, name) + size + want.size)]
+        mode = png.decode(data)[2]
+    except OSError:                                 # without the path of the server the theme was sent to
+        return ["%s: there is no file %s" % (role, name)]
+    except ValueError as error:
         return ["%s: %s" % (role, error)]
-    problems, want = [], ROLES[role]
-    if (width, height) != want.size:
-        problems.append("%s: %s is %dx%d, want %dx%d" % ((role, name, width, height) + want.size))
+    problems = []
     if want.alpha and mode not in ("rgba", "graya"):
         problems.append("%s: %s has no transparency" % (role, name))
     if len(data) > want.limit:
@@ -273,13 +264,15 @@ def _layer_problems(folder, layer, known_keys):
     if not isinstance(layer, dict):
         return ["not an object"]
     problems = ["unknown key %r" % key for key in layer if key not in known_keys]
-    for key in ("colours", "pictures", "blink"):
+    for key in ("colours", "pictures"):
         if not isinstance(layer.get(key, {}), dict):
             return problems + ["%r is not an object" % key]
     colours = dict(layer.get("colours", {}))
     if "marker" in layer:
         colours["marker"] = layer["marker"]
     for name, text in colours.items():
+        if not COLOUR_NAME.match(name):
+            problems.append("%r cannot be a colour name" % name)
         try:
             theme.parse_colour(str(text))
         except ValueError as error:
@@ -288,46 +281,13 @@ def _layer_problems(folder, layer, known_keys):
         problems += _picture_problems(folder, role, name)
     if "preview" in layer:
         try:
-            if not os.path.isfile(picture_path(folder, str(layer["preview"]))):
+            if not PICTURE_NAME.match(str(layer["preview"])):
+                problems.append("preview: %r is not a plain file name" % layer["preview"])
+            elif not os.path.isfile(picture_path(folder, str(layer["preview"]))):
                 problems.append("no preview file %s" % layer["preview"])
         except ThemeError as error:
             problems.append(str(error))
     return problems
-
-
-def blink_frames(package, folder, variant=None):
-    """The (first, second) PNG data of every blinking picture, as the head unit stores them."""
-    pictures, frames = resolve(package, variant)[1], []
-    for role, second in blinks(package, variant).items():
-        pair = []
-        for name in (pictures[role], second):
-            with open(picture_path(folder, name), "rb") as handle:
-                pair.append(stored(role, handle.read()))
-        frames.append(tuple(pair))
-    return frames
-
-
-def _blink_problems(package, folder, variant=None):
-    """What is wrong with the second frames of a theme whose other parts are fine."""
-    problems, pictures = [], resolve(package, variant)[1]
-    for role, name in blinks(package, variant).items():
-        if role not in ROLES:
-            problems.append("blink: unknown role %s" % role)
-        elif [other.size for other in ROLES.values()].count(ROLES[role].size) > 1:
-            problems.append("blink: %s has the size of another role, it cannot be told apart" % role)
-        elif not isinstance(pictures.get(role), str) or is_tint(pictures[role]):
-            problems.append("blink: %s has no picture file for the first frame" % role)
-        else:
-            problems += ["blink: " + problem for problem in _picture_problems(folder, role, name)]
-            if is_tint(name):
-                problems.append("blink: %s: the second frame must be a file" % role)
-    if problems or not blinks(package, variant):
-        return problems
-    try:
-        theme_blink.pack(blink_frames(package, folder, variant))
-    except theme_blink.BlinkError as error:
-        return ["blink: %s" % error]
-    return []
 
 
 def check(package, folder):
@@ -344,16 +304,20 @@ def check(package, folder):
         problems.append("a variant cannot be called %r" % BASE_VARIANT)
     for name, layer in variants.items():
         problems += ["variant %s: %s" % (name, problem) for problem in _layer_problems(folder, layer, VARIANT_KEYS)]
-    if not problems:
-        problems = _blink_problems(package, folder)
-        for name in variants:
-            problems += ["variant %s: %s" % (name, problem) for problem in _blink_problems(package, folder, name)]
     return problems
 
 
 def stored(role, data):
-    """The PNG as the head unit has to keep it, so that the screen shows what the theme's picture shows."""
+    """The PNG as the head unit has to keep it, so that the screen shows what the theme's picture shows. A background
+    from a program that always writes transparency (a browser does) loses it: the stock files have none."""
     gain = ROLES[role].gain
+    if ROLES[role].alpha is False:
+        width, height, mode, pixels = png.decode(data)
+        if mode == "rgba":
+            solid = bytearray(width * height * 3)
+            for channel in range(3):
+                solid[channel::3] = pixels[channel::4]
+            data = png.encode(width, height, bytes(solid), "rgb")
     if gain == 1.0:
         return data
     width, height, mode, pixels = png.decode(data)
@@ -432,19 +396,15 @@ def flat_text(package, variant=None):
         lines.append(("preview", flat_name(package, preview)))
     if marker(package, variant):
         lines.append(("marker", "#%08X" % theme.parse_colour(marker(package, variant))))
+    # The number stays where BMW put it unless the theme brings its own centred picture.
+    if not is_tint(pictures.get("picture.notifications", "#")):
+        lines.append(("layout", "notifications"))
     lines += [("colour", name, "#%08X" % theme.parse_colour(text)) for name, text in colours.items()]
     if not all(is_tint(name) for name in pictures.values()):
         lines.append(("pack", flat_name(package, PACK_FILE)))
     lines += [("tint", ROLES[role].tail, "#%08X" % theme.parse_colour(name)) if is_tint(name)
               else ("picture", ROLES[role].tail, packed_name(name)) for role, name in pictures.items()]
-    if blinks(package, variant):
-        lines.append(("blink", blink_name(package, variant)))
     return "".join("\t".join(line) + "\n" for line in lines)
-
-
-def blink_name(package, variant=None):
-    """The file with the second frames of a theme's base or of one variant."""
-    return flat_name(package, (BASE_VARIANT if variant is None else slug(variant)) + ".blink")
 
 
 def packed_name(name):
@@ -469,16 +429,13 @@ def _add(files, name, data):
         raise ThemeError("two files would be called %s" % name)
 
 
-def write_flat(package, folder, out):
-    """Writes every variant of a checked theme and its pictures into OUT; returns the names of the files."""
-    os.makedirs(out, exist_ok=True)
+def flat_files(package, folder):
+    """{name: bytes} of the flat form of a checked theme: every variant, its previews and the tar of the pictures."""
     layers = [(BASE_VARIANT, None, package)]
     layers += [(slug(name), name, layer) for name, layer in (package.get("variants") or {}).items()]
     files, pictures = {}, {}
     for file_name, variant, layer in layers:
         files[flat_name(package, file_name + ".theme")] = flat_text(package, variant).encode("utf-8")
-        if blinks(package, variant):
-            files[blink_name(package, variant)] = theme_blink.pack(blink_frames(package, folder, variant))
         for role, name in (layer.get("pictures") or {}).items():
             if is_tint(name):
                 continue
@@ -489,6 +446,13 @@ def write_flat(package, folder, out):
                 _add(files, flat_name(package, layer["preview"]), handle.read())
     if pictures:
         files[flat_name(package, PACK_FILE)] = pack_pictures(pictures)
+    return files
+
+
+def write_flat(package, folder, out):
+    """Writes the flat form of a checked theme into OUT; returns the names of the files."""
+    os.makedirs(out, exist_ok=True)
+    files = flat_files(package, folder)
     for name, data in files.items():
         with open(os.path.join(out, name), "wb") as handle:
             handle.write(data)

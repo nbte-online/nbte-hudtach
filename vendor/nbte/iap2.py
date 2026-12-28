@@ -58,10 +58,14 @@ STOPPED, PLAYING, PAUSED = 0, 1, 2
 
 UNITS = {0: "km", 1: "mi", 2: "m", 3: "yd", 4: "ft"}
 
-# Maneuver types with a fixed direction; the others (roundabouts, forks, ramps, arrival) go by the exit angle.
-ARROW_OF_TYPE = {1: "left", 20: "left", 47: "left", 2: "right", 21: "right", 48: "right",
-                 49: "slight_left", 50: "slight_right", 4: "uturn", 18: "uturn", 26: "uturn", 51: "straight"}
-SLIGHT_FROM, TURN_FROM, UTURN_FROM = 20, 65, 165        # degrees off straight ahead
+# Maneuver types with a drawing of their own; the others (roundabouts, ramps on, changes) go by the exit angle.
+ARROW_OF_TYPE = {1: "left", 2: "right", 49: "slight_left", 50: "slight_right", 47: "sharp_left", 48: "sharp_right",
+                 3: "straight", 51: "straight", 13: "keep_left", 14: "keep_right", 52: "keep_left", 53: "keep_right",
+                 20: "end_left", 21: "end_right", 22: "exit_left", 23: "exit_right",
+                 10: "arrive", 12: "arrive", 27: "arrive", 24: "arrive_left", 25: "arrive_right"}
+U_TURNS = (4, 18, 19, 26)
+OFF_RAMP, ON_RAMP = 8, 9
+SLIGHT_FROM, TURN_FROM, SHARP_FROM, UTURN_FROM = 20, 65, 115, 165        # degrees off straight ahead
 
 
 def checksum(data):
@@ -157,19 +161,23 @@ def angle(data):
     return int.from_bytes(data, "big", signed=True)
 
 
-def arrow_of(maneuver_type, exit_angle=None):
+def arrow_of(maneuver_type, exit_angle=None, left_traffic=False):
     """Name of the nbte.nav arrow for a maneuver; the exit angle is degrees clockwise from straight ahead."""
     if maneuver_type in ARROW_OF_TYPE:
         return ARROW_OF_TYPE[maneuver_type]
-    if exit_angle is None:
-        return "straight"
-    turn = abs(exit_angle)
+    uturn = "uturn_right" if left_traffic else "uturn"
+    if maneuver_type in U_TURNS:
+        return uturn
+    if maneuver_type == OFF_RAMP:                    # leaves on the side cars drive on, unless the angle says
+        left = exit_angle < 0 if exit_angle else left_traffic
+        return "exit_left" if left else "exit_right"
+    turn = abs(exit_angle or 0)
     if turn < SLIGHT_FROM:
-        return "straight"
+        return "merge" if maneuver_type == ON_RAMP else "straight"
     if turn >= UTURN_FROM:
-        return "uturn"
+        return uturn
     side = "right" if exit_angle > 0 else "left"
-    return side if turn >= TURN_FROM else "slight_" + side
+    return ("sharp_" if turn >= SHARP_FROM else "" if turn >= TURN_FROM else "slight_") + side
 
 
 @dataclass
@@ -178,6 +186,7 @@ class Maneuver:
 
     type: int = None
     exit_angle: int = None
+    left_traffic: bool = False
     description: str = ""
     road: str = ""
 
@@ -218,6 +227,8 @@ class Guidance:
                 maneuver.type = number(fields[MANEUVER_TYPE])
             if EXIT_ANGLE in fields:
                 maneuver.exit_angle = angle(fields[EXIT_ANGLE])
+            if DRIVING_SIDE in fields:
+                maneuver.left_traffic = angle(fields[DRIVING_SIDE]) == 1
             if MANEUVER_DESCRIPTION in fields:
                 maneuver.description = text(fields[MANEUVER_DESCRIPTION])
             if ROAD_AFTER in fields:
@@ -240,7 +251,8 @@ class Guidance:
         maneuver = self.maneuvers.get(self.upcoming[0])
         if maneuver is None or maneuver.type is None:
             return None
-        return arrow_of(maneuver.type, maneuver.exit_angle), self.distance_text, UNITS[self.distance_unit]
+        arrow = arrow_of(maneuver.type, maneuver.exit_angle, maneuver.left_traffic)
+        return arrow, self.distance_text, UNITS[self.distance_unit]
 
 
 @dataclass

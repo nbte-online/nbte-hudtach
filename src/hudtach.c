@@ -37,17 +37,20 @@
  */
 #include "ht_core.h"
 #include "nbte_drive.h"
+#include "nbte_power.h"
 #include "rcb_net.h"
 #include "hsfz.h"
 #include <stdarg.h>
 
-#define HT_VERSION "0.6.4"
-#define TICK_US 120000
+#define HT_VERSION "0.6.5"
+#define TICK_MS 120                  /* one round while something of ours can be on the HUD */
+#define IDLE_MS 500                  /* one round while nothing is: switched off, engine off, waiting for SPORT */
+#define SETTLE_MS 5000
 #define ENGINE_OFF_S 3               /* no rpm this long: hide */
 #define FRAME_TICKS 2                /* 6WB HUD: a frame at most every this many ticks (~4 a second) */
 #define RPM_TICKS 4                  /* the rpm digits change at most every this many ticks (~2 a second) */
 #define GEAR_HOLD 5                  /* P R N D or no gear shows after this many ticks in a row (~0.6 s) */
-#define LAYOUT_TICKS 8               /* the layout file is read again every this many ticks (~1 s) */
+#define LAYOUT_MS 1000               /* the layout file is read again this often */
 #define LAYOUT_DEFAULT "/var/opt/hudtach/layout.conf"
 #define RETRY_S 3                    /* hudsend ended: start it again after this long */
 #define SIGNAL_TERMINATE 15
@@ -71,6 +74,7 @@ static unsigned g_gw_port = 6801, g_tester = 0xF4;
 static struct ht_config g_config;
 static Hsfz g_hsfz;
 static volatile int g_stop;
+static struct nbte_power g_power;        /* the pace of run_tach; the owner's file can change it */
 
 static int g_child = -1, g_pipe = -1;    /* the hudsend session */
 static long g_retry_at;
@@ -692,6 +696,7 @@ static void display_line(char *out, size_t capacity)
 
 static void write_screen(int have, int rpm, int kph, int gear, int enabled, int busy)
 {
+    static unsigned written;             /* the text in screen.txt: the same one is not written again */
     char text[400], path[200], display[96];
     if (!enabled)
         snprintf(text, sizeof text, "Nothing on the HUD\n");
@@ -718,7 +723,8 @@ static void write_screen(int have, int rpm, int kph, int gear, int enabled, int 
     snprintf(text + strlen(text), sizeof text - strlen(text), "%s\nTachometer: %s\n", display,
              enabled ? "on" : "off");     /* the third line is the button's label (T41) */
     path_in_state(path, sizeof path, "screen.txt");
-    write_whole(path, text);
+    if (nbte_power_changed(&g_power, &written, text, strlen(text)))
+        write_whole(path, text);
 }
 
 /* ---- commands ----------------------------------------------------------------------------------------------- */
@@ -948,11 +954,13 @@ static void run_tach(void)
     struct ht_gear gear_state = { 0, 0, 0 };
     struct ht_gear_hold hold = { 0, 0, 0 };
     long last_rpm = -100;                    /* nothing on the HUD until the engine runs */
+    int layout_ms = 0;
+    nbte_power_init(&g_power, "hudtach", TICK_MS, IDLE_MS, SETTLE_MS);
     while (!g_stop) {
         int enabled, share = 0, busy = nav_busy(&share), rpm = 0, kph = 0, have = 0, gear = 0;
         int cds_gear = -1, preview;
         g_tick = ++ticks;
-        if (ticks % LAYOUT_TICKS == 0)
+        if (nbte_power_every(&g_power, &layout_ms, LAYOUT_MS))
             reload_layout();
         enabled = g_enabled;
         preview = enabled && !busy && preview_on();
@@ -992,8 +1000,9 @@ static void run_tach(void)
             draw_engine(show, preview, have, rpm, gear);
         }
         write_screen(have > 0, rpm, kph, gear, enabled, busy);
+        int wait_ms = nbte_power_next(&g_power, show || preview || busy);
         if (!g_samples[0] || !g_sink[0])
-            usleep(TICK_US);
+            usleep((unsigned)wait_ms * 1000u);
     }
 }
 

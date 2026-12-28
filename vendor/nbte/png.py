@@ -28,23 +28,40 @@ def crop(width, pixels, box, mode="rgb"):
     return right - left, bottom - top, b"".join(rows)
 
 
+def size(data):
+    """(width, height) from the header, without unpacking the picture; ValueError when it is not a PNG."""
+    if data[:8] != b"\x89PNG\r\n\x1a\n" or len(data) < 33:
+        raise ValueError("not a PNG")
+    return struct.unpack_from(">II", data, 16)
+
+
+def _image_data(data):
+    """The compressed bytes of every IDAT chunk."""
+    packed, pos = [], 8
+    while pos + 12 <= len(data):
+        length, kind = struct.unpack_from(">I4s", data, pos)
+        if kind == b"IDAT":
+            packed.append(data[pos + 8:pos + 8 + length])
+        pos += length + 12
+    return b"".join(packed)
+
+
 def decode(data):
     """(width, height, mode, pixels) of an 8-bit, non-interlaced, non-palette PNG; ValueError for others."""
-    if data[:8] != b"\x89PNG\r\n\x1a\n":
-        raise ValueError("not a PNG")
+    size(data)
     width, height, depth, colour_type, _, _, interlace = struct.unpack_from(">IIBBBBB", data, 16)
     mode = {colour: name for name, (_, colour) in _CHANNELS.items()}.get(colour_type)
     if depth != 8 or interlace or mode is None:
         raise ValueError(f"unsupported PNG: depth {depth}, colour type {colour_type}, interlace {interlace}")
-    packed, pos = b"", 8
-    while pos < len(data):
-        size, kind = struct.unpack_from(">I4s", data, pos)
-        if kind == b"IDAT":
-            packed += data[pos + 8:pos + 8 + size]
-        pos += size + 12
-    raw = zlib.decompress(packed)
     channels = _CHANNELS[mode][0]
     stride = width * channels
+    expected = (stride + 1) * height
+    try:                                     # never more than the header promises, whatever the data unpacks to
+        raw = zlib.decompressobj().decompress(_image_data(data), expected) if expected else b""
+    except zlib.error as error:
+        raise ValueError("damaged PNG: %s" % error) from error
+    if len(raw) < expected:
+        raise ValueError("damaged PNG: the picture is cut")
     rows, previous = [], bytes(stride)
     for y in range(height):
         start = y * (stride + 1)

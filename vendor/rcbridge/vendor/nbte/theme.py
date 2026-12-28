@@ -5,6 +5,8 @@
     python3 -m nbte.theme check THEME_FOLDER
     python3 -m nbte.theme roles
     python3 -m nbte.theme flat THEME_FOLDER --out DIR
+    python3 -m nbte.theme new FOLDER --name "Night Drive" [--accent #35E4E0] [--second #C77BFF]
+    python3 -m nbte.theme pack THEME_FOLDER --out DIR
 
 The HMI takes most text and accent colours from colorregistry.pbc files (protocol buffers):
 /opt/hmi/ID5/data/ro/common/widget/colorregistry.pbc for the whole interface and
@@ -21,16 +23,20 @@ theme serves both files); a theme that matches nothing is an error.
 
 The focus marker, its arrows and glow, and the progress bars take their colour from scene.pbx files instead: named
 values CO_... of three floats. apply_marker() gives every yellow, orange or red one of them the marker colour of the
-theme and keeps its brightness; greys and whites stay. It is in place too, so the size does not change.
+theme and keeps its brightness; greys and whites stay. It is in place too, so the size does not change. Each new colour
+carries a mark of the stock one in bits too small to see: two stock colours never become the same one, so the running
+HMI can be taken from a theme to another one or back to the stock look (apps/themes/src/live.hpp).
 
 A theme with pictures is a folder with theme.json: nbte/theme_package.py has the format, `check` validates one and
 `roles` lists the pictures a theme can replace; `flat` writes a theme in the form the Themes app on the head unit
-reads.
+reads. `new` makes a complete theme from one or two colours (nbte/theme_starter.py) to go on from, and `pack` writes one
+theme as a package Theme_<name>.nbtpkg for App Installer, the computer's installer or nbte.online (nbte/theme_share.py).
 
 Writing the result to a car is a separate step that follows backup, write, sha256 read-back, rollback.
 """
 import argparse
 import json
+import os
 import re
 import struct
 import sys
@@ -44,7 +50,8 @@ SCENE_COLOUR = re.compile(rb"\x0a(.)(CO[0-9]?(?:_[A-Z0-9_]+)?)\x12\x11\x2a\x0f"
                           rb"\x0d(....)\x15(....)\x1d(....)", re.DOTALL)
 # A warm colour has its smallest part below 7 tenths of red; above it the colour is a grey or nearly white.
 WARM_TENTHS = 7
-SCENE_ONE = 1 << 20                                 # the number 1.0 of a scene file as a whole number
+SCENE_ONE = 1 << 18                                 # the number 1.0 of a scene file as a whole number
+TAG_BITS = 5                                        # and the bits below it, which carry scene_tags()
 COLOUR_PATTERN = re.compile(r"^#?([0-9A-Fa-f]{6})([0-9A-Fa-f]{2})?$")
 
 
@@ -167,6 +174,21 @@ def apply_theme(data, colours):
     return bytes(patched), applied, missing
 
 
+def scene_tags(stored):
+    """Three numbers from 1 to 31 that stand for a stock colour (its 12 bytes)."""
+    value = 2166136261
+    for byte in stored:
+        value = (value ^ byte) * 16777619 & 0xFFFFFFFF
+    return [value // step % 31 + 1 for step in (1, 31, 31 * 31)]
+
+
+def scene_float(number, tag):
+    """The four bytes of a float: a whole number of SCENE_ONE with the tag in the bits below it."""
+    number = number << TAG_BITS | tag
+    surplus = max(0, number.bit_length() - 24)
+    return struct.pack("<f", (number >> surplus << surplus) / (SCENE_ONE << TAG_BITS))
+
+
 def apply_marker(data, colour):
     """Returns (patched bytes, colours changed) of a scene file: its warm colours in the hue of '#RRGGBB'."""
     patched, changed = bytearray(data), 0
@@ -178,9 +200,8 @@ def apply_marker(data, colour):
         warm = red > 0 and red >= max(green, blue) and min(green, blue) * 10 < red * WARM_TENTHS
         if match[1][0] != len(match[2]) or not warm:
             continue
-        for group, part in zip((3, 4, 5), accent):
-            patched[match.start(group):match.end(group)] = struct.pack(
-                "<f", red * part // (max(accent) or 1) / SCENE_ONE)
+        for group, part, tag in zip((3, 4, 5), accent, scene_tags(match[3] + match[4] + match[5])):
+            patched[match.start(group):match.end(group)] = scene_float(red * part // (max(accent) or 1), tag)
         changed += 1
     return bytes(patched), changed
 
@@ -195,21 +216,32 @@ def load_theme(path):
     return colours
 
 
-def check_command(path, flat_out=None):
-    """`check` and `flat`: prints every problem of a theme package; a good one is written to flat_out if given."""
-    from nbte import theme_package
+def check_command(path, flat_out=None, pack_out=None):
+    """`check`, `flat` and `pack`: prints every problem of a theme package; a good one is written to flat_out in the
+    flat form or to pack_out as an installable package, if one is given."""
+    from nbte import theme_package, theme_share
     try:
         package, folder = theme_package.read(path)
     except theme_package.ThemeError as error:
         print(error, file=sys.stderr)
         return 1
     problems = theme_package.check(package, folder)
+    if not problems and pack_out is not None:
+        problems = theme_share.share_problems(package, folder)
     for problem in problems:
         print(problem, file=sys.stderr)
     if problems:
         return 1
     if flat_out is not None:
         print("\n".join(theme_package.write_flat(package, folder, flat_out)))
+        return 0
+    if pack_out is not None:
+        name, data = theme_share.pack(package, folder)
+        os.makedirs(pack_out, exist_ok=True)
+        path = os.path.join(pack_out, name + theme_share.PACK_EXTENSION)
+        with open(path, "wb") as handle:
+            handle.write(data)
+        print("%s: %d KB" % (path, len(data) // 1024))
         return 0
     print("%s: ok, %d colours, %d pictures, %d variants" % (
         package["name"], len(package.get("colours", {})), len(package.get("pictures", {})),
@@ -225,8 +257,20 @@ def roles_command():
     return 0
 
 
-def main(argv=None):
-    """Command line: list a registry, apply a theme to it, check a theme package, list the picture roles."""
+def new_command(folder, name, accent, second):
+    """`new`: writes a theme to start from."""
+    from nbte import theme_package, theme_starter
+    try:
+        files = theme_starter.write_starter(folder, name, accent, second)
+    except ValueError as error:                                         # ThemeError is one, a wrong colour too
+        print(error, file=sys.stderr)
+        return 1
+    print("%s: %s\nroles and sizes: %s" % (folder, ", ".join(files), os.path.join(folder, "pictures.txt")))
+    return 1 if theme_package.check(*theme_package.read(folder)) else 0
+
+
+def _parser():
+    """The commands and their options."""
     parser = argparse.ArgumentParser(prog="nbte theme", description="Read and patch the HMI colour registry.")
     commands = parser.add_subparsers(dest="command", required=True)
     listing = commands.add_parser("list", help="every entry with its colour")
@@ -241,9 +285,28 @@ def main(argv=None):
     flat = commands.add_parser("flat", help="write a theme for the Themes app of the head unit")
     flat.add_argument("theme")
     flat.add_argument("--out", required=True)
-    args = parser.parse_args(argv)
-    if args.command in ("check", "flat"):
-        return check_command(args.theme, args.out if args.command == "flat" else None)
+    packing = commands.add_parser("pack", help="write a theme as a package of its own, Theme_<name>.nbtpkg")
+    packing.add_argument("theme")
+    packing.add_argument("--out", required=True)
+    new = commands.add_parser("new", help="write a theme to start from: every colour, simple pictures, the sizes")
+    new.add_argument("folder")
+    new.add_argument("--name", required=True)
+    new.add_argument("--accent", default="#4FA8FF")
+    new.add_argument("--second", default="#38E1FF")
+    return parser
+
+
+def main(argv=None):
+    """Command line: list a registry, apply a theme to it, check, pack or start a theme, list the picture roles."""
+    args = _parser().parse_args(argv)
+    if args.command == "check":
+        return check_command(args.theme)
+    if args.command == "flat":
+        return check_command(args.theme, flat_out=args.out)
+    if args.command == "pack":
+        return check_command(args.theme, pack_out=args.out)
+    if args.command == "new":
+        return new_command(args.folder, args.name, args.accent, args.second)
     if args.command == "roles":
         return roles_command()
     with open(args.registry, "rb") as handle:

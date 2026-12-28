@@ -1,0 +1,15 @@
+{
+  "name": "HudTach",
+  "version": "0.6.5",
+  "sha256": "6848e5617be6a204a3ce064789579d11ccf460de5683777d8e83740d5f23e57a",
+  "bytes": 137831,
+  "files": 7,
+  "released": "2026-12-28",
+  "notes": [
+    "With nothing to do the daemon wakes up less often and writes its state only when it changed; /var/opt/nbte/power.conf changes or switches this off."
+  ],
+  "requires": [
+    "apps-menu"
+  ],
+  "commit": "712665a2f75bdf32ad7c5a457de5335ae174da6d"
+}

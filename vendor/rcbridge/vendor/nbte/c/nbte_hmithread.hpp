@@ -86,7 +86,7 @@ bool hmiThreadWrite(unsigned value) {
 
 /* A focus event with `target` runs `run` on the HMI thread from now on. False on other firmware or while another
  * loaded plugin holds the hook; `log` (may be 0) gets one line saying why. Call it again to change the function. */
-bool hmiThreadInstall(unsigned target, void (*run)(), void (*log)(const char*)) {
+inline bool hmiThreadInstall(unsigned target, void (*run)(), void (*log)(const char*)) {
     unsigned bad = 0, now = 0;
     if (!firmwareMatches(kHmiThreadWords, sizeof kHmiThreadWords / sizeof kHmiThreadWords[0], &bad)) {
         hmiThreadLog(log, "hmithread: other firmware at %08x", bad);
@@ -110,7 +110,7 @@ bool hmiThreadInstall(unsigned target, void (*run)(), void (*log)(const char*)) 
 }
 
 /* Gives the entry back to the stock function if this plugin holds it. Call it before the plugin's code goes away. */
-void hmiThreadRemove(void (*log)(const char*)) {
+inline void hmiThreadRemove(void (*log)(const char*)) {
     g_hmiThreadRun = 0;
     unsigned bad = 0;
     if (!firmwareMatches(kHmiThreadWords, sizeof kHmiThreadWords / sizeof kHmiThreadWords[0], &bad)) return;

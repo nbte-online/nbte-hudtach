@@ -81,6 +81,10 @@ The optional plugin file `hudtach.conf` supplies defaults. Owner settings take p
 
 State in `/dev/shmem/hudtach/` (RAM): `cds` (written by the plugin), `screen.txt`, `hudtach.log`, and `hudtach.pid`.
 
+Processor (0.6.5): with nothing to do the daemon looks around every 500 ms instead of its working pace. The owner can
+change or switch this off in `/var/opt/nbte/power.conf` (`hudtach.background=full`):
+[background-load.md](https://github.com/nbte-online/nbte-sdk/blob/main/docs/background-load.md).
+
 ## Open
 
 - A "Sport only" mode: it needs a drive-mode signal from the car; until that is found the tachometer runs whenever

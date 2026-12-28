@@ -54,11 +54,12 @@ struct ScanMemory {
     unsigned chunk[kScanChunkWords];
 };
 
-/* Addresses in [begin, end) that start with `vtables` go to `found` (up to `cap`); returns the new count. */
-inline unsigned scanRange(int fd, unsigned* chunk, unsigned begin, unsigned end, const unsigned* vtables,
-                          unsigned count, unsigned* found, unsigned n, unsigned cap) {
+/* Shows every word of [begin, end) to `visit`, with at least `count` words that can be read from it; false when `visit`
+ * wants no more. */
+template <class Visitor>
+bool scanRange(int fd, unsigned* chunk, unsigned begin, unsigned end, unsigned count, Visitor& visit) {
     unsigned at = begin;
-    while (n < cap && at < end && end - at >= count * 4) {
+    while (at < end && end - at >= count * 4) {
         unsigned size = end - at < kScanChunkWords * 4 ? end - at : kScanChunkWords * 4;
         int got = lseek(fd, (off_t)at, SEEK_SET) == (off_t)at ? (int)read(fd, chunk, size) : -1;
         unsigned words = got > 0 ? (unsigned)got / 4 : 0;
@@ -66,38 +67,59 @@ inline unsigned scanRange(int fd, unsigned* chunk, unsigned begin, unsigned end,
             at = (at / kScanPage + 1) * kScanPage;
             continue;
         }
-        for (unsigned i = 0; i + count <= words && n < cap; i++)
-            if (chunk[i] == vtables[0] && objectAlive(reinterpret_cast<unsigned>(chunk + i), vtables, count))
-                found[n++] = at + i * 4;
-        at += (words - count + 1) * 4;                   // an object may cross the end of a chunk
+        for (unsigned i = 0; i + count <= words; i++)
+            if (!visit.see(chunk + i, at + i * 4)) return false;
+        at += (words - count + 1) * 4;                   // what is searched for may cross the end of a chunk
     }
-    return n;
+    return true;
 }
 
-/* The objects of the own process that start with the `count` words of `vtables`; returns how many were found. */
-inline unsigned findObjects(const unsigned* vtables, unsigned count, unsigned* found, unsigned cap) {
+/* Shows the plain data of the own process, word by word, to `visit.see(const unsigned* words, unsigned address)`: a
+ * copy of at least `count` words and where they are. For searches for more than one kind of object in one pass. The
+ * search patterns of `visit` are in that memory too: keep them in another form. False when the scan did not run. */
+template <class Visitor>
+bool scanMemory(unsigned count, Visitor& visit) {
     static ScanMemory memory;
     unsigned* entries = memory.entries;
     int fd = open("/proc/self/as", O_RDONLY);
-    if (fd < 0) return 0;
+    if (fd < 0) return false;
     int total = 0;
     int code = devctl(fd, kMapInfoCommand, entries, sizeof memory.entries, &total);
     if (code != 0 || total <= 0) {
         close(fd);
-        return 0;
+        return false;
     }
-    unsigned n = 0;
     unsigned own = reinterpret_cast<unsigned>(entries);
-    for (unsigned i = 0; i < (unsigned)total && i < kMapInfoMax && n < cap; i++) {
+    for (unsigned i = 0; i < (unsigned)total && i < kMapInfoMax; i++) {
         const unsigned* entry = entries + i * kMapInfoWords;
         unsigned begin = entry[0], size = entry[2], flags = entry[4];
         if (entry[1] || entry[3] || !scanMappingOk(flags)) continue;
-        if (own >= begin && own - begin < size) continue;    // the map list itself holds the words searched for
-        n = scanRange(fd, memory.chunk, begin, begin + size, vtables, count, found, n, cap);
+        if (own >= begin && own - begin < size) continue;    // the copies themselves
+        if (!scanRange(fd, memory.chunk, begin, begin + size, count, visit)) break;
     }
     close(fd);
     memset(memory.chunk, 0, sizeof memory.chunk);        // another plugin's scan must not find these copies
-    return n;
+    return true;
+}
+
+struct ObjectFinder {
+    const unsigned* vtables;
+    unsigned count;
+    unsigned* found;
+    unsigned n, cap;
+
+    bool see(const unsigned* words, unsigned address) {
+        if (words[0] == vtables[0] && objectAlive(reinterpret_cast<unsigned>(words), vtables, count))
+            found[n++] = address;
+        return n < cap;
+    }
+};
+
+/* The objects of the own process that start with the `count` words of `vtables`; returns how many were found. */
+inline unsigned findObjects(const unsigned* vtables, unsigned count, unsigned* found, unsigned cap) {
+    ObjectFinder finder = {vtables, count, found, 0, cap};
+    if (cap) scanMemory(count, finder);
+    return finder.n;
 }
 
 #endif  // QNX_TARGET

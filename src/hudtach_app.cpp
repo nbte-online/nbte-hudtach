@@ -28,7 +28,7 @@
 #include "nbte_drive_cds.hpp"
 #include "ht_core.h"
 
-#define HT_APP_VERSION "0.6.4"
+#define HT_APP_VERSION "0.6.5"
 
 namespace {
 
