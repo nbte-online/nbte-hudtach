@@ -70,7 +70,7 @@ The optional plugin file `hudtach.conf` supplies defaults. Owner settings take p
 |---|---|---|
 | `display` | `hud` (or `6wa` when PlayNav found a 6WA) | `hud` 6WB HUD, `6wa` text-mode cluster, `cluster` |
 | `style` | `comb` | `bar`: the solid 6WB bar instead of the comb (HUD only) |
-| `show` | `sport` | `sport`: only in SPORT, SPORT+, DSC OFF; `always`: in every mode. The tachometer stays visible until a mode is known. |
+| `show` | `sport` | `sport`: only in SPORT, SPORT+, DSC OFF; `always`: in every mode. It hides only in a mode it knows (traction, comfort, eco pro); with no mode or an unknown number it stays visible. |
 | `max_rpm` | 7000 | end of the bar |
 | `redline` | 6500 | start of the redline |
 | `shift` | 6000 | the bar turns orange from this rpm |
@@ -87,8 +87,8 @@ change or switch this off in `/var/opt/nbte/power.conf` (`hudtach.background=ful
 
 ## Open
 
-- A "Sport only" mode: it needs a drive-mode signal from the car; until that is found the tachometer runs whenever
-  it is on.
+- On a car: that the tachometer comes up when the switch goes to SPORT. The app's screen shows the mode and its number
+  ("mode sport (4)"), the log keeps every change.
 - On a car: whether CDS gives `engine.RPMSpeed` and `driving.gear` (the plugin log) and what `shiftIndicator` means.
   If so, the `gears` table is not needed.
 

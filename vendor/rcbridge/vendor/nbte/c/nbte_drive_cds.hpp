@@ -1,8 +1,8 @@
 // nbte_drive_cds.hpp - publish the driving experience switch from inside an HMI plugin (header only).
 //
-// The HMI's Car Data Service sends driving.mode ({"mode":N}; driving.mode35up on later car families) when the
-// driver turns the switch. This header subscribes to both and keeps /dev/shmem/nbte/drive (nbte_drive.h) up to
-// date, so any app or daemon can follow the mode without its own plugin:
+// The HMI's Car Data Service sends driving.mode or, by the car's coding, driving.mode35up ({"mode":N}) when the
+// driver turns the switch. This header subscribes to both, brings them to the same numbers and keeps
+// /dev/shmem/nbte/drive (nbte_drive.h) up to date, so any app or daemon can follow the mode without its own plugin:
 //
 //     #include "nbte_drive_cds.hpp"
 //     nbte::drive::subscribe(app);     // when the plugin starts (HMI thread)
@@ -21,9 +21,15 @@ namespace drive {
 
 struct State {
     nbte_drive last;
+    int seen[2];            // the last mode of driving.mode and of driving.mode35up
+    char raw[2][40];        // what each of them sent last, for the caller's log
     unsigned calls;         // CDS calls seen, for the caller's log
     bool on;
-    State() : calls(0), on(false) { last.mode = NBTE_DRIVE_NONE, last.seq = 0, last.t = 0; }
+    State() : calls(0), on(false) {
+        last.mode = NBTE_DRIVE_NONE, last.seq = 0, last.t = 0;
+        seen[0] = seen[1] = NBTE_DRIVE_NONE;
+        raw[0][0] = raw[1][0] = 0;
+    }
 };
 
 inline State& state() {
@@ -31,7 +37,7 @@ inline State& state() {
     return s;
 }
 
-inline bool onMode(void*, const bmw::BasicString<unsigned short>& value) {
+template <int Which> bool onMode(void*, const bmw::BasicString<unsigned short>& value) {
     char text[80];
     const unsigned short* w = value.raw();
     unsigned n = 0;
@@ -40,7 +46,11 @@ inline bool onMode(void*, const bmw::BasicString<unsigned short>& value) {
     State& s = state();
     nbte_drive next = s.last;
     s.calls++;
-    if (!nbte_drive_from_cds(text, &next) || (next.mode == s.last.mode && s.last.seq)) return true;
+    snprintf(s.raw[Which], sizeof s.raw[Which], "%s", text);
+    if (!nbte_drive_from_cds(text, &next)) return true;
+    if (Which == 1) next.mode = nbte_drive_from_35up(next.mode);
+    next.mode = nbte_drive_merge(s.seen, Which, next.mode, s.last.mode);
+    if (next.mode == s.last.mode && s.last.seq) return true;
     s.last = next;
     nbte_drive_write(&s.last);
     return true;
@@ -58,8 +68,9 @@ inline void subscribe(bmw::PluginApp* app) {
     bmw::BasicString<char> mode("driving.mode"), mode35("driving.mode35up");
     bmw::CdsDelegate d;
     d.object = app;
-    d.stub = &onMode;
+    d.stub = &onMode<0>;
     app->cdsAddPropertyChangedEventHandler(mode, 0, d);
+    d.stub = &onMode<1>;
     app->cdsAddPropertyChangedEventHandler(mode35, 0, d);
     s.on = true;
 }

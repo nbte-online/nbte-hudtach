@@ -1,0 +1,23 @@
+{
+  "version": "0.6.6",
+  "sha256": "1c56563199e2d5273ef9867b2e3e01f72a33bd8536f32d91ed020d0bd709cc67",
+  "walked": "2026-12-29",
+  "pressed": [
+    "Tachometer on / off",
+    "Show: always",
+    "Position on the HUD",
+    "Look: full / bar only",
+    "Back to the default place",
+    "How it works"
+  ],
+  "skipped": {},
+  "stand_ins": [
+    "the engine: 3000 rpm written where the plugin writes the car's own number",
+    "the driving mode switch: its number written where the plugin writes it",
+    "the HUD: the emulator's one, which takes our frames"
+  ],
+  "only_car": [
+    "which of the two mode signals this car sends, and that SPORT brings the tachometer up",
+    "how the tachometer looks in the real HUD"
+  ]
+}

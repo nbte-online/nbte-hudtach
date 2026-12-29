@@ -6,13 +6,16 @@
  *
  *     v=1 seq=7 t=1765400000 mode=4 name=sport
  *
- *   mode  the raw value of CDS driving.mode ({"mode":N}); -1 while the car has sent none
- *   name  nbte_drive_name(mode): traction, comfort_plus, comfort, sport, sport_plus, dsc_off, eco, or "unknown"
+ *   mode  the mode in the numbers of CDS driving.mode ({"mode":N}); -1 while the car has sent none
+ *   name  nbte_drive_name(mode): traction, comfort, basic, sport, sport_plus, dsc_off, eco, eco_plus, comfort_plus,
+ *         or "unknown"
  *
- * The names assume the numbering the instrument cluster is coded with (1 traction ... 7 ECO PRO). NOT yet checked
- * on a car: the emulator feeds the switch to the cluster only, the head unit's CDS value comes over MOST. HudTach logs
- * every new value ("driving.mode = N") so one drive through the modes settles it. The raw number is always in the
- * file, so an app keeps working if a car family numbers them differently.
+ * The numbers are the ones the CarData property is known to carry on F-series cars: 1 traction, 2 comfort, 3 the basic
+ * mode (shown as comfort), 4 sport, 5 sport+, 6 DSC off / race, 7 eco pro, 8 eco pro+, 9 comfort+. 0 (starting) and
+ * 15 / 63 / 255 (the bus fields' "invalid") are not modes. driving.mode35up, which a car sends INSTEAD of driving.mode
+ * depending on its coding, counts differently (there 3 is SPORT): nbte_drive_from_35up() brings it to the same numbers.
+ * An app that hides something outside Sport asks nbte_drive_is_calm(), which is 0 for a number not listed here: what we
+ * do not understand must not switch a thing off.
  * Integer arithmetic only, no float formatting (the unit's minimal C library).
  */
 #ifndef NBTE_DRIVE_H
@@ -30,33 +33,41 @@ extern "C" {
 enum {
     NBTE_DRIVE_NONE = -1,
     NBTE_DRIVE_TRACTION = 1,
-    NBTE_DRIVE_COMFORT_PLUS = 2,
-    NBTE_DRIVE_COMFORT = 3,
+    NBTE_DRIVE_COMFORT = 2,
+    NBTE_DRIVE_BASIC = 3,
     NBTE_DRIVE_SPORT = 4,
     NBTE_DRIVE_SPORT_PLUS = 5,
     NBTE_DRIVE_DSC_OFF = 6,
-    NBTE_DRIVE_ECO = 7
+    NBTE_DRIVE_ECO = 7,
+    NBTE_DRIVE_ECO_PLUS = 8,
+    NBTE_DRIVE_COMFORT_PLUS = 9
 };
 
 struct nbte_drive {
-    int mode;                            /* raw driving.mode, NBTE_DRIVE_NONE when not known */
+    int mode;                            /* NBTE_DRIVE_..., _NONE when not known */
     unsigned long seq;
     long t;                              /* time(NULL) of the write */
 };
 
 static inline const char *nbte_drive_name(int mode)
 {
-    static const char *const names[] = {"none", "traction", "comfort_plus", "comfort", "sport", "sport_plus",
-                                        "dsc_off", "eco"};
+    static const char *const names[] = {"none", "traction", "comfort", "basic", "sport", "sport_plus", "dsc_off", "eco",
+                                        "eco_plus", "comfort_plus"};
     if (mode == NBTE_DRIVE_NONE)
         return names[0];
-    return mode >= 1 && mode <= 7 ? names[mode] : "unknown";
+    return mode >= 1 && mode <= 9 ? names[mode] : "unknown";
 }
 
 /* SPORT, SPORT+ and DSC OFF: the modes a driver picks to drive hard (shift lights, a tachometer on the HUD). */
 static inline int nbte_drive_is_sport(int mode)
 {
     return mode == NBTE_DRIVE_SPORT || mode == NBTE_DRIVE_SPORT_PLUS || mode == NBTE_DRIVE_DSC_OFF;
+}
+
+/* A mode we know that is not one of the hard ones. 0 for "not known" and for a number without a name. */
+static inline int nbte_drive_is_calm(int mode)
+{
+    return mode >= 1 && mode <= 9 && !nbte_drive_is_sport(mode);
 }
 
 /* The whole number after `key` in JSON ("\"mode\"") or key=value text ("mode="); 1 if found. */
@@ -85,14 +96,35 @@ static inline int nbte_drive_find_int(const char *text, const char *key, long *o
     return 0;
 }
 
-/* CDS driving.mode / driving.mode35up: {"mode":4}. 1 when a value was found. */
+/* CDS driving.mode / driving.mode35up: {"mode":4}. 1 when a mode was found; "starting" and "invalid" are none. */
 static inline int nbte_drive_from_cds(const char *json, struct nbte_drive *d)
 {
     long v;
-    if (!nbte_drive_find_int(json, "\"mode\"", &v) || v < 0 || v > 255)
+    if (!nbte_drive_find_int(json, "\"mode\"", &v) || v < 1 || v == 15 || v == 63 || v >= 255)
         return 0;
     d->mode = (int)v;
     return 1;
+}
+
+/* A value of driving.mode35up in the numbers of driving.mode. The head unit's own screens group its values so: 1-3 the
+   sport side (3 SPORT, the one that can be configured), 4, 5 and 10 the comfort side, 7-9 the ECO PRO side. Any other
+   becomes 100 + value, a number without a name, so that it is neither sport nor calm. */
+static inline int nbte_drive_from_35up(int value)
+{
+    static const signed char modes[] = {
+        0, NBTE_DRIVE_DSC_OFF, NBTE_DRIVE_SPORT_PLUS, NBTE_DRIVE_SPORT, NBTE_DRIVE_COMFORT, NBTE_DRIVE_COMFORT_PLUS, 0,
+        NBTE_DRIVE_ECO, NBTE_DRIVE_ECO, NBTE_DRIVE_ECO, NBTE_DRIVE_BASIC};
+    return value >= 1 && value <= 10 && modes[value] ? modes[value] : 100 + value;
+}
+
+/* A car carries the switch in ONE of the two properties; the other may still deliver a value that never moves, and
+   deliver it again and again. So a property takes over only when its own value moves, or when nothing is known yet.
+   seen: the last mode of each property, both NBTE_DRIVE_NONE at first. Returns the mode in force. */
+static inline int nbte_drive_merge(int seen[2], int which, int mode, int current)
+{
+    int moved = seen[which] != NBTE_DRIVE_NONE && seen[which] != mode;
+    seen[which] = mode;
+    return moved || current == NBTE_DRIVE_NONE ? mode : current;
 }
 
 static inline int nbte_drive_format(const struct nbte_drive *d, char *out, size_t cap)

@@ -1,0 +1,15 @@
+{
+  "name": "HudTach",
+  "version": "0.6.6",
+  "sha256": "1c56563199e2d5273ef9867b2e3e01f72a33bd8536f32d91ed020d0bd709cc67",
+  "bytes": 139599,
+  "files": 7,
+  "released": "2026-12-29",
+  "notes": [
+    "Show: Sport only works in both SPORT and SPORT+ on cars that number the modes differently; the screen names the current mode; an unknown mode keeps the tachometer visible."
+  ],
+  "requires": [
+    "apps-menu"
+  ],
+  "commit": "f44f84d7c0196878a91c868f5110d514a7cee82f"
+}

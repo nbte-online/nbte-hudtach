@@ -28,7 +28,7 @@
 #include "nbte_drive_cds.hpp"
 #include "ht_core.h"
 
-#define HT_APP_VERSION "0.6.5"
+#define HT_APP_VERSION "0.6.6"
 
 namespace {
 
@@ -242,10 +242,13 @@ void pollRun(void*) {
     openOnRequest(app);
     if (++g_runs == 2) cdsSubscribe(app);        // ~2 s after onInit, like other plugins do
     nbte::drive::refresh();
-    static int s_loggedMode = -2;                // each new mode once: the numbers are what the car really sends
-    if (nbte::drive::state().last.mode != s_loggedMode) {
-        s_loggedMode = nbte::drive::state().last.mode;
-        alog("driving.mode = %d (%s)", s_loggedMode, nbte_drive_name(s_loggedMode));
+    static char s_loggedRaw[2][40];              // each new value once: which property the car uses, and its numbers
+    nbte::drive::State& drive = nbte::drive::state();
+    for (int i = 0; i < 2; i++) {
+        if (!strcmp(drive.raw[i], s_loggedRaw[i])) continue;
+        snprintf(s_loggedRaw[i], sizeof s_loggedRaw[i], "%s", drive.raw[i]);
+        alog("%s = '%s' -> mode %d (%s)", i ? "driving.mode35up" : "driving.mode", drive.raw[i], drive.last.mode,
+             nbte_drive_name(drive.last.mode));
     }
     bool inUse = g_polls < kMaxPolls;
     if (inUse) { showStatus(app); ++g_polls; }

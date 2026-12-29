@@ -233,7 +233,11 @@ class Daemon(unittest.TestCase):
         mode(3)                                                                       # COMFORT: nothing drawn
         lines, screen = self.run_daemon(["3000 50 7", "3000 50 7"], "show=sport\ndrive=%s\n" % drive)
         self.assertEqual(lines, [])
-        self.assertIn("Hidden until SPORT mode", screen)
+        self.assertIn("Hidden until SPORT, now basic (3)", screen)
+        mode(42)                                                 # a number we do not know: shown, not hidden
+        lines, screen = self.run_daemon(["3000 50 7", "3000 50 7"], "show=sport\ndrive=%s\n" % drive)
+        self.assertEqual(len(lines), 2)
+        self.assertIn("mode unknown (42)", screen)
         mode(4)                                                                       # SPORT: the usual frame
         lines, _ = self.run_daemon(["3000 50 7", "3000 50 7"], "show=sport\ndrive=%s\n" % drive)
         self.assertEqual(len(lines), 2)

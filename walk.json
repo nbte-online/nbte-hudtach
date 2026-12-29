@@ -1,0 +1,45 @@
+{
+  "lab": {
+    "setup": ["python3", "tools/walk_lab.py", "setup"],
+    "remove": ["python3", "tools/walk_lab.py", "remove"]
+  },
+  "stand_ins": [
+    "the engine: 3000 rpm written where the plugin writes the car's own number",
+    "the driving mode switch: its number written where the plugin writes it",
+    "the HUD: the emulator's one, which takes our frames"
+  ],
+  "only_car": [
+    "which of the two mode signals this car sends, and that SPORT brings the tachometer up",
+    "how the tachometer looks in the real HUD"
+  ],
+  "walk": [
+    {"open": true},
+    {"press": 301, "row": 0, "expect": {"file": "/var/opt/hudtach/layout.conf", "match": "enabled=0"}},
+    {"press": 301, "row": 0, "expect": {"file": "/var/opt/hudtach/layout.conf", "match": "enabled=1"}},
+    {"guest": "sh /dev/shmem/lab-drive.sh 2", "why": "the switch in COMFORT, the engine runs"},
+    {"wait": "hidden outside SPORT",
+     "expect": {"file": "/dev/shmem/hudtach/screen.txt", "match": "Hidden until SPORT, now comfort"}},
+    {"guest": "sh /dev/shmem/lab-drive.sh 4", "why": "the switch to SPORT"},
+    {"wait": "shown in SPORT", "expect": {"file": "/dev/shmem/hudtach/screen.txt",
+     "match": "3000 rpm.*mode sport[^\\n]*\\nHUD: ok, [1-9]", "within": 90}},
+    {"guest": "sh /dev/shmem/lab-drive.sh 5", "why": "the switch to SPORT+"},
+    {"wait": "shown in SPORT+",
+     "expect": {"file": "/dev/shmem/hudtach/screen.txt", "match": "3000 rpm.*mode sport_plus"}},
+    {"guest": "sh /dev/shmem/lab-drive.sh 2", "why": "the switch back in COMFORT"},
+    {"wait": "hidden again", "expect": {"file": "/dev/shmem/hudtach/screen.txt", "match": "Hidden until SPORT"}},
+    {"press": 304, "row": 1, "text": "Show: Sport only",
+     "expect": {"file": "/dev/shmem/hudtach/screen.txt", "match": "3000 rpm.*mode comfort"}},
+    {"press": 304, "row": 1, "expect": {"file": "/dev/shmem/hudtach/screen.txt", "match": "Hidden until SPORT"}},
+    {"press": 303, "row": 2, "expect": {"screen": true}},
+    {"keys": "wheel:up wheel:up wheel:up wheel:up wheel:up wheel:up wheel:up wheel:up wheel:up key:ret wheel:down wheel:down key:ret",
+     "why": "the first slider (the screen remembers the last row)",
+     "expect": {"new": "/dev/shmem/hudtach-app.log", "match": "slider "}},
+    {"press": 333, "row": 8, "expect": {"new": "/dev/shmem/hudtach-app.log", "match": "look: bar only"}},
+    {"press": 333, "row": 2, "text": "Look: bar only (fewer sliders)",
+     "expect": {"new": "/dev/shmem/hudtach-app.log", "match": "look: full"}},
+    {"press": 329, "row": 9, "expect": {"new": "/dev/shmem/hudtach-app.log", "match": "back to the default place"}},
+    {"back": 1},
+    {"press": 302, "row": 3, "expect": {"screen": true}},
+    {"back": 1}
+  ]
+}

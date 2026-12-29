@@ -42,7 +42,7 @@
 #include "hsfz.h"
 #include <stdarg.h>
 
-#define HT_VERSION "0.6.5"
+#define HT_VERSION "0.6.6"
 #define TICK_MS 120                  /* one round while something of ours can be on the HUD */
 #define IDLE_MS 500                  /* one round while nothing is: switched off, engine off, waiting for SPORT */
 #define SETTLE_MS 5000
@@ -187,6 +187,7 @@ static int looks_like_ip(const char *s)
 static int g_enabled = 1, g_default_sport;
 static int g_show_sport = 1;                 /* show=sport (default): on the display only in SPORT / SPORT+ / DSC OFF */
 static char g_drive_path[160] = NBTE_DRIVE_PATH;   /* drive=: the plugin's copy of driving.mode (tests point it) */
+static int g_drive_mode = NBTE_DRIVE_NONE;   /* what the car's switch says, for the screen */
 static int g_sport_wait;                     /* the frame is hidden right now because the mode is not sport */
 static int g_style_bar;                      /* style=bar: the 6WB HUD's solid bar + gear glyph (style=comb: default) */
 
@@ -703,7 +704,7 @@ static void write_screen(int have, int rpm, int kph, int gear, int enabled, int 
     else if (busy)
         snprintf(text, sizeof text, "Nav hint on the HUD, waiting\n");
     else if (g_sport_wait)
-        snprintf(text, sizeof text, "Hidden until SPORT mode\n");
+        snprintf(text, sizeof text, "Hidden until SPORT, now %s (%d)\n", nbte_drive_name(g_drive_mode), g_drive_mode);
     else if (!have) {
         /* the plugin writes the state file "cds" once the HMI's car data reach it; none = the plugin has not been
            loaded by the HMI yet (after an install iDrive must restart) or the HMI sends nothing */
@@ -716,8 +717,8 @@ static void write_screen(int have, int rpm, int kph, int gear, int enabled, int 
         char shown[12] = "-", unused[12];
         if (gear)
             ht_text_for(&g_config, 0, gear, shown, unused);   /* 1..9, or P R N D on a 6WA */
-        snprintf(text, sizeof text, "%d rpm  %d km/h  gear %s  (%s)\n", rpm, kph < 0 ? 0 : kph,
-                 shown[0] ? shown : "-", g_source);
+        snprintf(text, sizeof text, "%d rpm  %d km/h  gear %s  (%s)  mode %s (%d)\n", rpm, kph < 0 ? 0 : kph,
+                 shown[0] ? shown : "-", g_source, nbte_drive_name(g_drive_mode), g_drive_mode);
     }
     display_line(display, sizeof display);
     snprintf(text + strlen(text), sizeof text - strlen(text), "%s\nTachometer: %s\n", display,
@@ -984,11 +985,12 @@ static void run_tach(void)
         }
         int show = enabled && (long)time(0) - last_rpm < ENGINE_OFF_S;
         int mode = nbte_drive_read_from(g_drive_path, 0);
-        if (ht_cds_gear(cds_gear) && mode != NBTE_DRIVE_NONE && !nbte_drive_is_sport(mode) && !preview)
+        if (ht_cds_gear(cds_gear) && nbte_drive_is_calm(mode) && !preview)
             gear = HT_GEAR_D;                /* automatic outside Sport: "D", the gearbox's gear only in Sport */
-        if (!g_show_sport)
-            mode = NBTE_DRIVE_NONE;
-        g_sport_wait = show && mode != NBTE_DRIVE_NONE && !nbte_drive_is_sport(mode) && !preview;
+        if (mode != g_drive_mode)
+            log_line("drive mode %s (%d)", nbte_drive_name(mode), mode);
+        g_drive_mode = mode;
+        g_sport_wait = show && g_show_sport && nbte_drive_is_calm(mode) && !preview;    /* an unknown number: shown */
         if (g_sport_wait)
             show = 0;
         if (busy) {
